@@ -1,0 +1,20 @@
+name: CPU smoke tests
+
+on:
+  pull_request:
+    branches: [dev]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  cpu-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Check GGUF reader and archive
+        run: |
+          python3 -S -m unittest discover -s tests -p 'test_gguf_*.py'
+          python3 -S -m unittest discover -s tests -p 'test_colab_archive.py'
