@@ -118,6 +118,7 @@ class EvaluationBridgeTests(unittest.TestCase):
 
     def test_generation_verifies_every_cache_layer_and_restores_factory(self):
         import torch
+        import tools
         layers=[]
         class Layer:
             def __init__(self):
@@ -137,7 +138,8 @@ class EvaluationBridgeTests(unittest.TestCase):
             cache=make_q8_cache(None)
             for layer in cache.layers if update_all else cache.layers[:1]: layer.update(1,2)
             return {'token_ids':[5]}
-        with patch.dict(sys.modules,{'tools.putare_lcb_q8_cache':fake}):
+        with patch.dict(sys.modules,{'tools.putare_lcb_q8_cache':fake}), \
+                patch.object(tools,'putare_lcb_q8_cache',fake,create=True):
             result=self.module._verified_generation(generate)
             self.assertEqual(result['kv_storage_verified'],{'key':'q8_0','value':'q8_0','layers':2})
             self.assertIs(fake.make_q8_cache,make_cache)
