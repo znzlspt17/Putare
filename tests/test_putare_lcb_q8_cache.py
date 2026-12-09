@@ -32,6 +32,12 @@ def test_q8_0_zero_nonfinite_and_non_grouped_width():
         q8_quantize(torch.full((1, 32), float('nan')))
 
 
+def test_q8_0_rejects_finite_bfloat16_values_whose_scale_overflows_fp16():
+    values = torch.full((1, 32), 1e20, dtype=torch.bfloat16)
+    with pytest.raises(ValueError, match='scale'):
+        q8_quantize(values)
+
+
 def test_hybrid_cache_matches_dynamic_cache_masks_and_quantized_values():
     config = SimpleNamespace(layer_types=['sliding_attention', 'full_attention'],
                              sliding_window=4, num_hidden_layers=2,

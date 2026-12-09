@@ -17,13 +17,16 @@ def q8_quantize(values):
         raise ValueError("Q8_0 requires finite floating point values")
     grouped = values.float().reshape(*values.shape[:-1], -1, GROUP_SIZE)
     scale = grouped.abs().amax(dim=-1) / 127.0
+    stored_scale = scale.to(torch.float16)
+    if not torch.isfinite(stored_scale).all():
+        raise ValueError("Q8_0 scale exceeds FP16 range")
     inverse = torch.where(scale != 0, scale.reciprocal(), 0.0)
     scaled = grouped * inverse.unsqueeze(-1)
     # ggml의 roundf는 중간값을 0에서 멀어지는 쪽으로 반올림한다.
     magnitude = scaled.abs()
     whole = magnitude.floor()
     codes = torch.copysign(whole + ((magnitude - whole) >= 0.5), scaled)
-    return codes.clamp(-127, 127).to(torch.int8).reshape(values.shape), scale.to(torch.float16)
+    return codes.clamp(-127, 127).to(torch.int8).reshape(values.shape), stored_scale
 
 
 def q8_dequantize(codes, scales, dtype):
