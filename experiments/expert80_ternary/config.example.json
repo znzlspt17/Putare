@@ -1,0 +1,286 @@
+{
+  "base_repo": "google/gemma-4-26B-A4B-it",
+  "base_revision": "4d7ae4984b7db7de8f8457170b3f1a419ee76d52",
+  "mapping_path": "provenance/e80-mapping.json",
+  "exclusions_path": "provenance/evaluation-exclusions.jsonl",
+  "seed": 42,
+  "data": {
+    "train": [
+      {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "name": "main",
+        "prompt_field": "question",
+        "answer_field": "answer",
+        "domain": "math",
+        "split": "train",
+        "offset": 0,
+        "limit": 128
+      },
+      {
+        "repo": "EleutherAI/hendrycks_math",
+        "revision": "21a5633873b6a120296cce3e2df9d5550074f4a3",
+        "name": "algebra",
+        "prompt_field": "problem",
+        "answer_field": "solution",
+        "domain": "math",
+        "split": "train",
+        "offset": 0,
+        "limit": 128
+      },
+      {
+        "repo": "google-research-datasets/mbpp",
+        "revision": "4bb6404fdc6cacfda99d4ac4205087b89d32030c",
+        "name": "full",
+        "prompt_field": "text",
+        "answer_field": "code",
+        "domain": "code",
+        "split": "train",
+        "offset": 0,
+        "limit": 128
+      },
+      {
+        "repo": "nvidia/OpenCodeInstruct",
+        "revision": "8f3ba5bafe4d6e8db46082cf7ae6741bc370604d",
+        "data_files": "data/train-00000-of-00050.parquet",
+        "prompt_field": "input",
+        "answer_field": "output",
+        "domain": "code",
+        "split": "train",
+        "offset": 0,
+        "limit": 128
+      }
+    ],
+    "calibration": [
+      {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "name": "main",
+        "prompt_field": "question",
+        "answer_field": "answer",
+        "domain": "math",
+        "split": "train",
+        "offset": 128,
+        "limit": 16
+      },
+      {
+        "repo": "EleutherAI/hendrycks_math",
+        "revision": "21a5633873b6a120296cce3e2df9d5550074f4a3",
+        "name": "algebra",
+        "prompt_field": "problem",
+        "answer_field": "solution",
+        "domain": "math",
+        "split": "train",
+        "offset": 128,
+        "limit": 16
+      },
+      {
+        "repo": "google-research-datasets/mbpp",
+        "revision": "4bb6404fdc6cacfda99d4ac4205087b89d32030c",
+        "name": "full",
+        "prompt_field": "text",
+        "answer_field": "code",
+        "domain": "code",
+        "split": "train",
+        "offset": 128,
+        "limit": 16
+      },
+      {
+        "repo": "nvidia/OpenCodeInstruct",
+        "revision": "8f3ba5bafe4d6e8db46082cf7ae6741bc370604d",
+        "data_files": "data/train-00000-of-00050.parquet",
+        "prompt_field": "input",
+        "answer_field": "output",
+        "domain": "code",
+        "split": "train",
+        "offset": 128,
+        "limit": 16
+      }
+    ],
+    "dev": [
+      {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "name": "main",
+        "prompt_field": "question",
+        "answer_field": "answer",
+        "domain": "math",
+        "split": "train",
+        "offset": 144,
+        "limit": 16
+      },
+      {
+        "repo": "EleutherAI/hendrycks_math",
+        "revision": "21a5633873b6a120296cce3e2df9d5550074f4a3",
+        "name": "algebra",
+        "prompt_field": "problem",
+        "answer_field": "solution",
+        "domain": "math",
+        "split": "train",
+        "offset": 144,
+        "limit": 16
+      },
+      {
+        "repo": "google-research-datasets/mbpp",
+        "revision": "4bb6404fdc6cacfda99d4ac4205087b89d32030c",
+        "name": "full",
+        "prompt_field": "text",
+        "answer_field": "code",
+        "domain": "code",
+        "split": "train",
+        "offset": 144,
+        "limit": 16
+      },
+      {
+        "repo": "nvidia/OpenCodeInstruct",
+        "revision": "8f3ba5bafe4d6e8db46082cf7ae6741bc370604d",
+        "data_files": "data/train-00000-of-00050.parquet",
+        "prompt_field": "input",
+        "answer_field": "output",
+        "domain": "code",
+        "split": "train",
+        "offset": 144,
+        "limit": 16
+      }
+    ],
+    "final": [
+      {
+        "repo": "openai/gsm8k",
+        "revision": "740312add88f781978c0658806c59bc2815b9866",
+        "name": "main",
+        "prompt_field": "question",
+        "answer_field": "answer",
+        "domain": "math",
+        "split": "train",
+        "offset": 160,
+        "limit": 16
+      },
+      {
+        "repo": "EleutherAI/hendrycks_math",
+        "revision": "21a5633873b6a120296cce3e2df9d5550074f4a3",
+        "name": "algebra",
+        "prompt_field": "problem",
+        "answer_field": "solution",
+        "domain": "math",
+        "split": "train",
+        "offset": 160,
+        "limit": 16
+      },
+      {
+        "repo": "google-research-datasets/mbpp",
+        "revision": "4bb6404fdc6cacfda99d4ac4205087b89d32030c",
+        "name": "full",
+        "prompt_field": "text",
+        "answer_field": "code",
+        "domain": "code",
+        "split": "train",
+        "offset": 160,
+        "limit": 16
+      },
+      {
+        "repo": "nvidia/OpenCodeInstruct",
+        "revision": "8f3ba5bafe4d6e8db46082cf7ae6741bc370604d",
+        "data_files": "data/train-00000-of-00050.parquet",
+        "prompt_field": "input",
+        "answer_field": "output",
+        "domain": "code",
+        "split": "train",
+        "offset": 160,
+        "limit": 16
+      }
+    ]
+  },
+  "context_policy": "full_sequence",
+  "microbatch_size": 1,
+  "rounds": 1,
+  "epochs": 1,
+  "device": "cuda",
+  "generation_policy": "model_max_context",
+  "vocab_chunk_size": 4096,
+  "lm_head_token_chunk_size": 128,
+  "quantization": {
+    "block_size": 256,
+    "group_size": 128,
+    "damp": 0.01,
+    "seed": 42
+  },
+  "topk": 64,
+  "distillation_method": "dust",
+  "dust_recipe": {
+    "draws": {
+      "gate_up": [
+        38,
+        38,
+        38,
+        38,
+        32,
+        32,
+        32,
+        32,
+        16,
+        16,
+        16,
+        16,
+        10,
+        10,
+        10,
+        6,
+        6,
+        6,
+        6,
+        4,
+        4,
+        4,
+        4,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "down": [
+        38,
+        38,
+        38,
+        38,
+        32,
+        32,
+        32,
+        32,
+        16,
+        16,
+        16,
+        16,
+        10,
+        10,
+        10,
+        6,
+        6,
+        6,
+        6,
+        4,
+        4,
+        4,
+        4,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ]
+    },
+    "nrep": 2,
+    "sigma": 0.2,
+    "lr": 0.25,
+    "momentum": 0.95
+  },
+  "local_work_dir": "/content/putare11/work/e80-ternary-001",
+  "storage_budgets": {
+    "local_preflight_bytes": 97710505984,
+    "durable_preflight_bytes": 42949672960
+  }
+}
