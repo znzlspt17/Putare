@@ -1,5 +1,7 @@
 import importlib.util
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -14,6 +16,29 @@ class EvaluationBridgeTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('evaluation205', self.path)
         self.module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.module)
+
+    def test_standalone_bridge_loads_quant_from_requested_experiment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundled, requested = root / 'bundle', root / 'legacy'
+            bundled.mkdir()
+            requested.mkdir()
+            shutil.copyfile(self.path, bundled / 'evaluation205.py')
+            contract = self.path.with_name('gptq_format.py')
+            if contract.exists():
+                shutil.copyfile(contract, bundled / contract.name)
+            (bundled / 'quant.py').write_text(
+                "PREVIOUS_GPTQ_FORMAT = 'v2'\nSUPPORTED_GPTQ_FORMATS = ('v2', 'v3')\n", encoding='utf-8')
+            (requested / 'quant.py').write_text("FORMAT = 'older source'\n", encoding='utf-8')
+            (requested / 'run.py').write_text('', encoding='utf-8')
+            script = (
+                "import sys; sys.path.insert(0,sys.argv[1]); import evaluation205; "
+                "quant, run = evaluation205._experiment_modules(sys.argv[2]); "
+                "assert quant.FORMAT == 'older source'"
+            )
+            result = subprocess.run([sys.executable, '-I', '-c', script, str(bundled), str(requested)],
+                                    cwd=root, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_fixed_protocol_matches_previous_evaluation(self):
         request = self.module.generation_request({'id': 'aime2026:1', 'tokens': [1, 2, 3]})
@@ -76,10 +101,11 @@ class EvaluationBridgeTests(unittest.TestCase):
         self.assertIs(actual,model)
         self.assertEqual(calls,['quantized','inventory','scales','eval'])
 
-    def test_full_gptq_requires_tied_first_v2(self):
+    def test_full_gptq_accepts_v2_and_v3_only(self):
         manifest = {'format':'putare_ternary_h64_g64_tied_first_v2', 'model_layers':30,
                     'quantized_layers':30, 'linear_backend':'hip'}
         self.module.validate_gptq_manifest(manifest)
+        self.module.validate_gptq_manifest({**manifest, "format": "putare_ternary_h64_g64_tied_lookup_v3"})
         with self.assertRaisesRegex(ValueError, 'GPTQ'):
             self.module.validate_gptq_manifest({**manifest,'format':'putare_dense_h64_g64_v1'})
         with self.assertRaisesRegex(ValueError, 'GPTQ'):
@@ -102,6 +128,12 @@ class EvaluationBridgeTests(unittest.TestCase):
         gptq={'identity':self.module.signature({'run':self.module.signature(identity),'calibration':calibration}),
               'format':'putare_ternary_h64_g64_tied_first_v2','quantized_layers':30,'linear_backend':'reference'}
         self.module.validate_gptq_lineage(identity,calibration,traces,gptq)
+        new_identity={**identity,'gptq_format':'putare_ternary_h64_g64_tied_lookup_v3'}
+        newer={**gptq,'format':new_identity['gptq_format'],
+               'identity':self.module.signature({'run':self.module.signature(new_identity),'calibration':calibration})}
+        self.module.validate_gptq_lineage(new_identity,calibration,traces,newer)
+        with self.assertRaisesRegex(ValueError,'GPTQ'):
+            self.module.validate_gptq_lineage(new_identity,calibration,traces,{**newer,'format':gptq['format']})
         with self.assertRaisesRegex(ValueError,'calibration'):
             self.module.validate_gptq_lineage(identity,[{'id':'changed','usable':True}],traces,gptq)
         with self.assertRaisesRegex(ValueError,'GPTQ'):

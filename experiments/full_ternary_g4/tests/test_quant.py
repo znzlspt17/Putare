@@ -64,7 +64,7 @@ class IntegrationTests(unittest.TestCase):
         class Model(nn.Module):
             def __init__(self):super().__init__();self.base=Base()
             def forward(self,x):return self.base.lm_head(self.base.model(x).last_hidden_state)
-        torch.manual_seed(9);m=Model(); original=Model();original.load_state_dict(m.state_dict());resumed=Model();resumed.load_state_dict(m.state_dict())
+        torch.manual_seed(9);m=Model(); original=Model();original.load_state_dict(m.state_dict());resumed=Model();resumed.load_state_dict(m.state_dict());legacy=Model();legacy.load_state_dict(m.state_dict())
         batches=[{'input_ids':torch.randint(0,80,(2,10)),'attention_mask':torch.ones(2,10,dtype=torch.long)}]
         with tempfile.TemporaryDirectory() as d:
             calibrate(m,lambda:iter(batches),d,identity="fixture-v1")
@@ -76,6 +76,14 @@ class IntegrationTests(unittest.TestCase):
             x=batches[0]['input_ids'];a=m(x);b=original(x)
             torch.testing.assert_close(a,b)
             torch.testing.assert_close(a,resumed(x))
+            from pathlib import Path
+            from experiments.full_ternary_g4.quant import PREVIOUS_GPTQ_FORMAT
+            manifest_path=Path(d)/'manifest.pt'
+            manifest=torch.load(manifest_path,weights_only=True)
+            manifest['format']=PREVIOUS_GPTQ_FORMAT
+            torch.save(manifest,manifest_path)
+            load_quantized(legacy,d)
+            torch.testing.assert_close(a,legacy(x))
             a.square().mean().backward()
             self.assertTrue(all(p.dtype==torch.float32 and p.grad is not None for p in scale_parameters(m)))
             self.assertTrue(all(not p.requires_grad for n,p in m.named_parameters() if not n.endswith('.log_mult')))
@@ -107,13 +115,32 @@ class NormTests(unittest.TestCase):
         out.sum().backward();self.assertIsNotNone(model.base.model.norm.log_mult.grad)
 
 class CachedInverseTests(unittest.TestCase):
-    def test_cached_inverse_matches_original_gptq(self):
-        from experiments.full_ternary_g4.quant import _gptq_inverse,_gptq_with_inverse
-        torch.manual_seed(18);w=torch.randn(5,64);x=torch.randn(110,64);h=x.T@x/110
-        expected,scales=gptq_quantize(w,h,group=64,damp=.01)
-        inverse,dead=_gptq_inverse(h,.01)
-        actual,new_scales=_gptq_with_inverse(w,inverse,dead,64)
-        torch.testing.assert_close(actual,expected,rtol=0,atol=0);torch.testing.assert_close(new_scales,scales,rtol=0,atol=0)
+    def test_cached_inverse_matches_independent_scalar_gptq(self):
+        from experiments.full_ternary_g4.quant import _gptq_inverse, _gptq_with_inverse
+
+        torch.manual_seed(18)
+        weight = torch.randn(5, 64)
+        inputs = torch.randn(110, 64)
+        inverse, dead = _gptq_inverse(inputs.T @ inputs / 110, .01)
+        actual, scales = _gptq_with_inverse(weight, inverse, dead, 64)
+        expected = torch.zeros_like(actual)
+        expected_scales = torch.empty_like(scales)
+        for row in range(weight.shape[0]):
+            values = weight[row].clone()
+            ranked = values.abs().sort(descending=True).values
+            prefix = ranked.cumsum(0)
+            sizes = torch.arange(1, 65, dtype=values.dtype)
+            best = (prefix.square() / sizes).argmax().item()
+            alpha = prefix[best] / (best + 1)
+            expected_scales[row, 0] = alpha
+            for column in range(64):
+                value = values[column]
+                code = value.sign() if value.abs() > alpha / 2 else 0
+                expected[row, column] = code
+                error = (value - code * alpha) / inverse[column, column]
+                values[column:] -= error * inverse[column, column:]
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+        torch.testing.assert_close(scales, expected_scales, rtol=1e-6, atol=1e-6)
 
 class MixedPrecisionTests(unittest.TestCase):
     def test_bfloat_activation_uses_float32_math_before_output_cast(self):
@@ -212,17 +239,17 @@ def test_tied_is_quantized_before_decoder_and_parallel_branches_are_captured_tog
             self.base.lm_head.weight = self.base.model.embed_tokens.weight
     torch.manual_seed(31)
     model = Model()
-    batch = {'input_ids': torch.tensor([[1, 2, 3]]), 'attention_mask': torch.ones(1, 3, dtype=torch.long)}
+    batch = {'input_ids': torch.tensor([[1, 2, 3, 4]]), 'attention_mask': torch.tensor([[1, 1, 1, 0]])}
     with torch.no_grad():
-        embeddings = model.base.model.embed_tokens(batch['input_ids']).reshape(-1, 64)
-        hidden = model.base.model(**batch).last_hidden_state.reshape(-1, 64)
-        he = embeddings.T @ embeddings
+        hidden = model.base.model(**batch).last_hidden_state.reshape(-1, 64)[:3]
         hh = hidden.T @ hidden
-        expected_joint = 0.5 * he / he.trace() + 0.5 * hh / hh.trace()
+        expected_head = hh / hh.trace()
     records = []
     captures = []
     real_capture = quant._capture
-    def make(weight, hessian, seed, chunk_rows=512, progress=None):
+    def make(weight, hessian, seed, chunk_rows=512, progress=None, row_indices=None):
+        if row_indices is not None:
+            weight = weight[row_indices]
         records.append((weight.shape, hessian.detach().clone(), seed))
         return quant.PackedTernary(torch.zeros_like(weight, dtype=torch.int8),
                                    torch.ones(weight.shape[0], weight.shape[1] // 64),
@@ -235,8 +262,10 @@ def test_tied_is_quantized_before_decoder_and_parallel_branches_are_captured_tog
     monkeypatch.setattr(quant, '_make_quant', make)
     monkeypatch.setattr(quant, '_capture', capture)
     quant.calibrate(model, lambda: iter([batch]), tmp_path, identity='calibration-v2')
-    assert records[0][0] == (16, 64)
-    torch.testing.assert_close(records[0][1], expected_joint)
+    assert records[0][0] == (13, 64)
+    assert records[1][0] == (3, 64)
+    torch.testing.assert_close(records[0][1], expected_head)
+    torch.testing.assert_close(records[1][1], expected_head + (16 / (3 * 64)) * torch.eye(64))
     assert all(entry[1] for entry in captures)
     paired = [entry for entry in captures if 'router.proj' in entry[0]]
     assert len(paired) == 2
@@ -271,3 +300,117 @@ def test_legacy_gptq_cannot_resume_as_new_recipe(tmp_path):
                 'format': 'putare_dense_h64_g64_v1'}, tmp_path / 'identity.pt')
     with pytest.raises(ValueError, match='identity'):
         quant._prepare_run(tmp_path, 'same', 1)
+
+def test_gptq_rounds_compensated_values_to_nearest_code():
+    from experiments.full_ternary_g4.quant import _gptq_with_inverse
+
+    # A diagonal inverse leaves each compensated value unchanged.
+    values = torch.randn(1, 64, generator=torch.Generator().manual_seed(26))
+    codes, scales = _gptq_with_inverse(values, torch.eye(64), torch.zeros(64, dtype=torch.bool), 64)
+    reconstructed = codes.float() * scales
+    alternatives = torch.stack((values.abs(), (values - scales).abs(), (values + scales).abs()))
+    best_error = alternatives.min(dim=0).values
+    torch.testing.assert_close((values - reconstructed).abs(), best_error)
+
+
+def test_new_recipe_rejects_old_run_identity_but_still_recognizes_legacy_format(tmp_path):
+    import pytest
+    from experiments.full_ternary_g4 import quant
+
+    torch.save({'identity': 'same', 'quantized_layers': 1,
+                'format': 'putare_ternary_h64_g64_tied_first_v2',
+                'linear_backend': 'reference'}, tmp_path / 'identity.pt')
+    with pytest.raises(ValueError, match='identity'):
+        quant._prepare_run(tmp_path, 'same', 1)
+    assert 'putare_ternary_h64_g64_tied_first_v2' in quant.SUPPORTED_GPTQ_FORMATS
+
+
+def test_tied_hessian_accounts_for_each_token_frequency(monkeypatch):
+    from experiments.full_ternary_g4 import quant
+
+    # Only token 1 occurs in the calibration set, so its lookup objective must
+    # increase the isotropic term while unobserved rows keep the head objective.
+    weight = torch.tensor([[0.2] * 64, [0.4] * 64, [0.6] * 64])
+    head = torch.diag(torch.arange(1, 65, dtype=torch.float32))
+    frequencies = torch.tensor([0, 5, 0])
+    calls = []
+    def fake_make(rows, hessian, seed, chunk_rows=512, progress=None, row_indices=None):
+        if row_indices is not None:
+            rows = rows[row_indices]
+        calls.append((rows.clone(), hessian.clone()))
+        if progress is not None:
+            progress(rows.shape[0], rows.shape[0])
+        marker = torch.ones_like(rows, dtype=torch.int8)
+        return quant.PackedTernary(marker, rows[:, :1], torch.ones(64, dtype=torch.int8))
+    monkeypatch.setattr(quant, '_make_quant', fake_make)
+
+    updates = []
+    packed = quant._make_tied_quant(weight, head, frequencies, 12,
+                                    progress=lambda done, total: updates.append((done, total)))
+    assert updates == [(2, 3), (3, 3)]
+    assert len(calls) == 2
+    torch.testing.assert_close(calls[0][0], weight[[0, 2]])
+    torch.testing.assert_close(calls[1][0], weight[[1]])
+    normalized_head = head / head.trace()
+    torch.testing.assert_close(calls[0][1], normalized_head)
+    torch.testing.assert_close(calls[1][1], normalized_head + 3 / 64 * torch.eye(64))
+    torch.testing.assert_close(packed.s0, weight[:, :1])
+    torch.testing.assert_close(packed._rows(slice(None), torch.float32)[:, 0],
+                               torch.tensor([0.2, 0.4, 0.6]))
+
+
+def test_gptq_scale_is_optimal_for_uncompensated_group():
+    from experiments.full_ternary_g4.quant import _gptq_with_inverse
+
+    values = torch.randn(1, 64, generator=torch.Generator().manual_seed(26))
+    codes, scales = _gptq_with_inverse(values, torch.eye(64), torch.zeros(64, dtype=torch.bool), 64)
+    magnitudes = values.abs().sort(descending=True).values
+    sums = magnitudes.cumsum(dim=1)
+    counts = torch.arange(1, 65, dtype=values.dtype)
+    optimal = (sums.square() / counts).max()
+    observed = values.square().sum() - (values - codes.float() * scales).square().sum()
+    torch.testing.assert_close(observed, optimal, atol=1e-5, rtol=1e-6)
+
+
+
+def test_indexed_rows_are_quantized_in_original_order_and_bounded_chunks():
+    from experiments.full_ternary_g4.quant import _make_quant
+
+    generator = torch.Generator().manual_seed(12)
+    weights = torch.randn(9, 64, generator=generator)
+    hessian = torch.eye(64)
+    indices = torch.tensor([6, 1, 4, 0, 8])
+    indexed = _make_quant(weights, hessian, 7, chunk_rows=2, row_indices=indices)
+    direct = _make_quant(weights[indices], hessian, 7, chunk_rows=5)
+    assert indexed.rows == indices.numel()
+    assert torch.equal(indexed.packed_codes, direct.packed_codes)
+    torch.testing.assert_close(indexed.s0, direct.s0)
+
+
+def test_tied_frequency_objective_improves_synthetic_lookup_and_joint_error():
+    from experiments.full_ternary_g4.quant import _make_quant, _make_tied_quant
+
+    generator = torch.Generator().manual_seed(0)
+    weight = torch.randn(32, 64, generator=generator)
+    ids = torch.tensor([0] * 100 + [1] * 30 + [2] * 10 + list(range(3, 20)))
+    inputs = torch.randn(300, 64, generator=generator)
+    inputs[:, :4] *= 3
+    head_h = inputs.T @ inputs
+    head_h = head_h / head_h.trace()
+    embeddings = weight[ids]
+    old_h = embeddings.T @ embeddings
+    old_h = old_h / old_h.trace()
+    old = _make_quant(weight, (head_h + old_h) / 2, 123, chunk_rows=16)
+    new = _make_tied_quant(weight, head_h, torch.bincount(ids, minlength=32), 123)
+
+    def errors(packed):
+        restored = inverse_rotate(packed._rows(slice(None), torch.float32), packed.signs)
+        difference = restored - weight
+        lookup = difference[ids].square().sum() / ids.numel() / weight.shape[1]
+        head = (difference @ head_h * difference).sum() / weight.shape[0]
+        return lookup, lookup + head
+
+    old_lookup, old_joint = errors(old)
+    new_lookup, new_joint = errors(new)
+    assert new_lookup < old_lookup
+    assert new_joint < old_joint

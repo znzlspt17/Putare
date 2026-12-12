@@ -10,8 +10,12 @@ except ModuleNotFoundError as exc:
     if exc.name != 'putare_ternary': raise
     from experiments.expert80_ternary.putare_ternary.quantization import gptq_ternary as gptq_quantize
 
+if __package__:
+    from .gptq_format import GPTQ_FORMAT, PREVIOUS_GPTQ_FORMAT, SUPPORTED_GPTQ_FORMATS
+else:
+    from gptq_format import GPTQ_FORMAT, PREVIOUS_GPTQ_FORMAT, SUPPORTED_GPTQ_FORMATS
+
 BLOCK=64
-GPTQ_FORMAT='putare_ternary_h64_g64_tied_first_v2'
 LEGACY_FORMAT='putare_dense_h64_g64_v1'
 
 def _hadamard(x):
@@ -155,25 +159,61 @@ def _capture(model,layer,paths,factory,device):
     finally:
         for h in handles: h.remove()
 
-def _make_quant(weight,hessian,seed,chunk_rows=512,progress=None):
+def _make_quant(weight,hessian,seed,chunk_rows=512,progress=None,row_indices=None):
     if weight.ndim!=2 or weight.shape[1]%64: raise ValueError('unsupported linear shape')
     gen=torch.Generator(device='cpu').manual_seed(seed)
     signs=(torch.randint(0,2,(weight.shape[1],),generator=gen,dtype=torch.int8)*2-1).to(weight.device)
     hr=rotate(rotate(hessian.float(),signs).T,signs).T
     inverse,dead=_gptq_inverse(hr,.01)
     packed=[];scales=[]
-    for start in range(0,weight.shape[0],chunk_rows):
-        w=rotate(weight[start:start+chunk_rows].detach().float(),signs)
+    row_count=weight.shape[0] if row_indices is None else row_indices.numel()
+    for start in range(0,row_count,chunk_rows):
+        block=weight[start:start+chunk_rows] if row_indices is None else weight[row_indices[start:start+chunk_rows]]
+        w=rotate(block.detach().float(),signs)
         codes,s0=_gptq_with_inverse(w,inverse,dead,64)
         packed.append(_pack(codes).reshape(codes.shape[0],weight.shape[1]//4))
         scales.append(s0.float())
         if progress is not None:
-            progress(min(start+chunk_rows,weight.shape[0]),weight.shape[0])
+            progress(min(start+chunk_rows,row_count),row_count)
     result=PackedTernary.__new__(PackedTernary); nn.Module.__init__(result)
-    result.rows,result.width=weight.shape; result.chunk_rows=chunk_rows
+    result.rows,result.width=row_count,weight.shape[1]; result.chunk_rows=chunk_rows
     result.register_buffer('packed_codes',torch.cat(packed));result.register_buffer('s0',torch.cat(scales))
     result.register_buffer('signs',signs);result.log_mult=nn.Parameter(torch.zeros_like(result.s0))
     result.output_dtype=weight.dtype
+    return result
+
+def _make_tied_quant(weight,head_h,frequencies,seed,progress=None):
+    """공유 행렬의 각 토큰 행에 해당 lookup 및 출력 head 목적을 결합한다."""
+    rows,width=weight.shape
+    if (frequencies.shape!=(rows,) or frequencies.dtype not in (torch.int32,torch.int64)
+            or bool((frequencies<0).any()) or not bool(frequencies.sum()>0)):
+        raise ValueError('invalid calibration token frequencies')
+    if head_h.shape!=(width,width) or not bool(torch.isfinite(head_h).all()) or not bool(head_h.trace()>0):
+        raise ValueError('invalid tied head hessian')
+    frequencies=frequencies.to(weight.device)
+    head_h=head_h.to(device=weight.device,dtype=torch.float32)
+    base=head_h/head_h.trace()
+    identity=torch.eye(width,dtype=torch.float32,device=weight.device)
+    total=int(frequencies.sum().item())
+    codes=torch.empty((rows,width//4),dtype=torch.uint8,device=weight.device)
+    scales=torch.empty((rows,width//64),dtype=torch.float32,device=weight.device)
+    signs=None;completed=0
+    # 같은 빈도는 같은 Hessian을 갖는다. 실제 lookup의 토큰 빈도는 행마다 다르다.
+    for count in frequencies.unique(sorted=True):
+        positions=(frequencies==count).nonzero(as_tuple=True)[0]
+        hessian=base+identity*(rows*int(count.item())/(total*width))
+        def report(done,_total):
+            if progress is not None: progress(completed+done,rows)
+        packed=_make_quant(weight,hessian,seed,chunk_rows=4096,progress=report,row_indices=positions)
+        if signs is None: signs=packed.signs
+        elif not torch.equal(signs,packed.signs): raise ValueError('tied rotation changed')
+        codes[positions]=packed.packed_codes
+        scales[positions]=packed.s0
+        completed+=positions.numel()
+    result=PackedTernary.__new__(PackedTernary);nn.Module.__init__(result)
+    result.rows,result.width=rows,width;result.chunk_rows=4096;result.output_dtype=weight.dtype
+    result.register_buffer('packed_codes',codes);result.register_buffer('s0',scales)
+    result.register_buffer('signs',signs);result.log_mult=nn.Parameter(torch.zeros_like(scales))
     return result
 
 def _snapshot(module):
@@ -227,29 +267,28 @@ def calibrate(model,calib_iter_factory,run_dir,layer_limit=None,identity=None,li
         if tuple(backbone.embed_tokens.weight.shape)!=(packed.rows,packed.width): raise ValueError('embedding dimensions differ')
         embed_scale=float(t['embed_scale'])
     else:
-        head_h=None;embed_h=None;count=0
+        head_h=None;count=0
+        token_counts=torch.zeros(backbone.embed_tokens.weight.shape[0],dtype=torch.int64,device=device)
         with torch.no_grad():
             for batch in calib_iter_factory():
                 if isinstance(batch,torch.Tensor): batch={'input_ids':batch}
                 if not isinstance(batch,dict) or 'input_ids' not in batch: raise ValueError('calibration batches require input_ids')
                 batch={k:v.to(device) for k,v in batch.items() if k in ('input_ids','attention_mask')}
-                embeddings=backbone.embed_tokens(batch['input_ids']).float().reshape(-1,backbone.config.hidden_size)
+                ids=batch['input_ids'].reshape(-1)
                 hidden=backbone(**batch,use_cache=False).last_hidden_state.float().reshape(-1,backbone.config.hidden_size)
                 if 'attention_mask' in batch:
                     mask=batch['attention_mask'].reshape(-1).bool()
-                    embeddings=embeddings[mask];hidden=hidden[mask]
+                    ids=ids[mask];hidden=hidden[mask]
                 if not hidden.numel():continue
-                e=embeddings.T@embeddings;h=hidden.T@hidden
-                embed_h=e if embed_h is None else embed_h+e
+                token_counts+=torch.bincount(ids,minlength=token_counts.numel())
+                h=hidden.T@hidden
                 head_h=h if head_h is None else head_h+h
                 count+=len(hidden)
-        if not count or head_h.trace()<=0 or embed_h.trace()<=0: raise ValueError('invalid tied objective')
-        # 두 항은 관측 임베딩과 교사 최종 hidden 재구성 오차를 같은 비중으로 둔다.
-        combined=0.5*(head_h/head_h.trace()+embed_h/embed_h.trace())
+        if not count or head_h.trace()<=0: raise ValueError('invalid tied objective')
         embed=backbone.embed_tokens;old=embed.weight
         print('GPTQ tied embedding and output head',flush=True)
-        packed=_make_quant(old,combined,123456,chunk_rows=4096,
-                           progress=lambda done,total: print(f'GPTQ tied rows {done}/{total}',flush=True))
+        packed=_make_tied_quant(old,head_h,token_counts,123456,
+                               progress=lambda done,total: print(f'GPTQ tied rows {done}/{total}',flush=True))
         embed_scale=_effective_embed_scale(embed,old.dtype)
         _save_atomic({'packed':_snapshot(packed),'embed_scale':embed_scale},directory/'tied.pt')
     packed.linear_backend=linear_backend
@@ -287,7 +326,7 @@ def load_quantized(model,run_dir,*,allow_legacy=False,linear_backend=None):
     d=Path(run_dir);backbone=_backbone(model);device=next(model.parameters()).device
     manifest=torch.load(d/'manifest.pt',map_location='cpu',weights_only=True)
     format_=manifest.get('format')
-    if format_ not in ((GPTQ_FORMAT,LEGACY_FORMAT) if allow_legacy else (GPTQ_FORMAT,)) or manifest.get('model_layers')!=len(backbone.layers): raise ValueError('invalid quant manifest')
+    if format_ not in (SUPPORTED_GPTQ_FORMATS+(LEGACY_FORMAT,) if allow_legacy else SUPPORTED_GPTQ_FORMATS) or manifest.get('model_layers')!=len(backbone.layers): raise ValueError('invalid quant manifest')
     backend=linear_backend or manifest.get('linear_backend','reference')
     if backend not in ('reference','hip'): raise ValueError('unknown packed linear backend')
     limit=manifest.get('quantized_layers')
@@ -375,15 +414,15 @@ def _gptq_with_inverse(weight,inverse,dead,group):
     w=weight.float().clone();w[:,dead]=0
     codes=torch.zeros_like(w,dtype=torch.int8);scales=torch.zeros(w.shape[0],w.shape[1]//group,device=w.device)
     for start in range(0,w.shape[1],group):
-        end=start+group;part=w[:,start:end].clone();absolute=part.abs();mean=absolute.mean(1,keepdim=True)
-        best=torch.full_like(mean,float('inf'));alpha=torch.zeros_like(mean);threshold=torch.zeros_like(mean)
-        for ratio in (0.3+0.05*i for i in range(19)):
-            delta=mean*ratio;mask=absolute>delta;candidate=(absolute*mask).sum(1,keepdim=True)/mask.sum(1,keepdim=True).clamp_min(1)
-            err=(absolute-candidate*mask).square().sum(1,keepdim=True);better=err<best
-            best=torch.where(better,err,best);alpha=torch.where(better,candidate,alpha);threshold=torch.where(better,delta,threshold)
+        end=start+group;part=w[:,start:end].clone()
+        ordered=part.abs().sort(dim=1,descending=True).values
+        sums=ordered.cumsum(dim=1)
+        counts=torch.arange(1,group+1,dtype=part.dtype,device=part.device)
+        best=(sums.square()/counts).argmax(dim=1,keepdim=True)
+        alpha=sums.gather(1,best)/(best+1)
         errors=torch.zeros_like(part);local=inverse[start:end,start:end]
         for j in range(group):
-            column=part[:,j];code=column.sign()*(column.abs()>threshold[:,0]);codes[:,start+j]=code.to(torch.int8)
+            column=part[:,j];code=column.sign()*((column.abs()>alpha[:,0]/2)&(alpha[:,0]>0));codes[:,start+j]=code.to(torch.int8)
             error=(column-code*alpha[:,0])/local[j,j];part[:,j:]-=error[:,None]*local[j,j:][None,:];errors[:,j]=error
         scales[:,start//group]=alpha[:,0];w[:,end:]-=errors@inverse[start:end,end:]
     return codes,scales

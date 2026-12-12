@@ -578,7 +578,7 @@ def main():
     identity = {
         "mode": args.mode, "teacher": teacher_hashes, "group_size": 64,
         "sources": {name: digest(Path(__file__).with_name(name))
-                    for name in ("run.py", "quant.py", "data_eval.py", "preflight.py", "dust_distill.py")},
+                    for name in ("run.py", "quant.py", "gptq_format.py", "data_eval.py", "preflight.py", "dust_distill.py")},
         "config": digest(ASSETS / "config.json"), "dev_cases": digest(ASSETS / "dev.json"),
         "method": "dust", "dust_recipe": DUST_RECIPE, "seed": SEED,
         "local_rx9070xt": args.local_rx9070xt,
