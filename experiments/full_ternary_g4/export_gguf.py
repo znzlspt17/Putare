@@ -176,7 +176,10 @@ def export_v2_candidate(source,gptq_dir,checkpoint,source_manifest,destination,*
     import torch
     from safetensors.torch import save_file
 
-    from experiments.full_ternary_g4.quant import SUPPORTED_GPTQ_FORMATS
+    if __package__:
+        from .gptq_format import SUPPORTED_GPTQ_FORMATS
+    else:
+        from gptq_format import SUPPORTED_GPTQ_FORMATS
 
     source=Path(source);gptq=Path(gptq_dir);checkpoint=Path(checkpoint)
     source_manifest=Path(source_manifest);destination=Path(destination)

@@ -14,11 +14,11 @@ import tempfile
 from types import SimpleNamespace
 
 try:
-    from experiments.full_ternary_g4.quant import PREVIOUS_GPTQ_FORMAT, SUPPORTED_GPTQ_FORMATS
+    from experiments.full_ternary_g4.gptq_format import PREVIOUS_GPTQ_FORMAT, SUPPORTED_GPTQ_FORMATS
 except ModuleNotFoundError as exc:
-    if exc.name not in ('experiments', 'experiments.full_ternary_g4', 'experiments.full_ternary_g4.quant'):
+    if exc.name not in ('experiments', 'experiments.full_ternary_g4', 'experiments.full_ternary_g4.gptq_format'):
         raise
-    from quant import PREVIOUS_GPTQ_FORMAT, SUPPORTED_GPTQ_FORMATS
+    from gptq_format import PREVIOUS_GPTQ_FORMAT, SUPPORTED_GPTQ_FORMATS
 
 CONTEXT_SIZE = 262144
 SAMPLING = {'temperature': 1.0, 'top_p': 0.95, 'top_k': 64}

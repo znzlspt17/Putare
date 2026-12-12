@@ -17,7 +17,7 @@ def digest(data):
 def build(artifacts_root=None):
     artifacts_root = Path(artifacts_root) if artifacts_root is not None else ARTIFACTS
     files = {name: (HERE / name).read_bytes() for name in (
-        'run.py', 'quant.py', 'data_eval.py', 'dust_distill.py', 'grader.py', 'preflight.py',
+        'run.py', 'quant.py', 'gptq_format.py', 'data_eval.py', 'dust_distill.py', 'grader.py', 'preflight.py',
         'reference_dispatch.py', 'reference_inference.py', 'reference_probe.py',
         'packed_hip.py', 'packed_hip.hip', 'expert_packed_hip.py', 'dust_depth_grouped.py', 'evaluation205.py',
     )}

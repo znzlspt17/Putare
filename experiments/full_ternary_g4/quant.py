@@ -10,10 +10,12 @@ except ModuleNotFoundError as exc:
     if exc.name != 'putare_ternary': raise
     from experiments.expert80_ternary.putare_ternary.quantization import gptq_ternary as gptq_quantize
 
+if __package__:
+    from .gptq_format import GPTQ_FORMAT, PREVIOUS_GPTQ_FORMAT, SUPPORTED_GPTQ_FORMATS
+else:
+    from gptq_format import GPTQ_FORMAT, PREVIOUS_GPTQ_FORMAT, SUPPORTED_GPTQ_FORMATS
+
 BLOCK=64
-GPTQ_FORMAT='putare_ternary_h64_g64_tied_lookup_v3'
-PREVIOUS_GPTQ_FORMAT='putare_ternary_h64_g64_tied_first_v2'
-SUPPORTED_GPTQ_FORMATS=(GPTQ_FORMAT,PREVIOUS_GPTQ_FORMAT)
 LEGACY_FORMAT='putare_dense_h64_g64_v1'
 
 def _hadamard(x):

@@ -47,6 +47,7 @@ def test_18_default_starts_new_dust_pilot_and_bundles_its_runtime(tmp_path):
     with zipfile.ZipFile(tmp_path / "18_full_ternary_g4_source.zip") as bundle:
         manifest = json.loads(bundle.read("SOURCE-MANIFEST.json"))
         assert bundle.read("quant.py") == (root / "quant.py").read_bytes()
+        assert "gptq_format.py" in manifest
         assert "dust_distill.py" in manifest
         assert "putare_ternary/dust.py" in manifest
         assert {"packed_hip.py", "packed_hip.hip", "expert_packed_hip.py", "dust_depth_grouped.py",

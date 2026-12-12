@@ -1,5 +1,7 @@
 import importlib.util
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -14,6 +16,29 @@ class EvaluationBridgeTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('evaluation205', self.path)
         self.module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.module)
+
+    def test_standalone_bridge_loads_quant_from_requested_experiment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundled, requested = root / 'bundle', root / 'legacy'
+            bundled.mkdir()
+            requested.mkdir()
+            shutil.copyfile(self.path, bundled / 'evaluation205.py')
+            contract = self.path.with_name('gptq_format.py')
+            if contract.exists():
+                shutil.copyfile(contract, bundled / contract.name)
+            (bundled / 'quant.py').write_text(
+                "PREVIOUS_GPTQ_FORMAT = 'v2'\nSUPPORTED_GPTQ_FORMATS = ('v2', 'v3')\n", encoding='utf-8')
+            (requested / 'quant.py').write_text("FORMAT = 'older source'\n", encoding='utf-8')
+            (requested / 'run.py').write_text('', encoding='utf-8')
+            script = (
+                "import sys; sys.path.insert(0,sys.argv[1]); import evaluation205; "
+                "quant, run = evaluation205._experiment_modules(sys.argv[2]); "
+                "assert quant.FORMAT == 'older source'"
+            )
+            result = subprocess.run([sys.executable, '-I', '-c', script, str(bundled), str(requested)],
+                                    cwd=root, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_fixed_protocol_matches_previous_evaluation(self):
         request = self.module.generation_request({'id': 'aime2026:1', 'tokens': [1, 2, 3]})
