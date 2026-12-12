@@ -50,7 +50,7 @@ def build(artifacts_root=None):
         cells.append(c)
     cell('markdown', '# 18 전문가 외 가중치 3진 보정과 Dust 증류\n\nColab에서 런타임 2026.07과 전체 VRAM을 제공하는 G4를 선택하세요. Putare 17의 routed expert 코드와 스케일을 고정하고 Thinking ON 교사 응답을 생성해 보정합니다. Google 권장 샘플링은 temperature 1.0, top_p 0.95, top_k 64입니다. 기본 설정은 1회 Dust 업데이트를 실행합니다.\n')
     cell('code', '''# 사용자 설정
-RUN_ID = "full-ternary-dust-001"
+RUN_ID = "full-ternary-gptq-v3-001"
 SOURCE_ZIP = "/content/drive/MyDrive/Putare/full-ternary-g4/18_full_ternary_g4_source.zip"
 TEACHER_DIR = "/content/drive/MyDrive/Putare/experiments/11-e80-ternary/e80-thinking-20261113-001/run/export"
 EVALUATION_DATA_ZIP = "/content/drive/MyDrive/Putare/lcb175-shared-runtime/putare09-data-0a3dd9112ddf.zip"

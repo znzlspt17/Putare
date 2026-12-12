@@ -176,6 +176,8 @@ def export_v2_candidate(source,gptq_dir,checkpoint,source_manifest,destination,*
     import torch
     from safetensors.torch import save_file
 
+    from experiments.full_ternary_g4.quant import SUPPORTED_GPTQ_FORMATS
+
     source=Path(source);gptq=Path(gptq_dir);checkpoint=Path(checkpoint)
     source_manifest=Path(source_manifest);destination=Path(destination)
     if destination.exists() or destination.resolve()==source.resolve():raise FileExistsError('output already exists or equals source')
@@ -189,10 +191,10 @@ def export_v2_candidate(source,gptq_dir,checkpoint,source_manifest,destination,*
     if identity.get('method')!='dust' or identity.get('teacher',{}).get('model.safetensors')!=teacher_sha256:raise ValueError('teacher identity mismatch')
     manifest=torch.load(gptq/'manifest.pt',map_location='cpu',weights_only=True)
     model_layers=manifest.get('model_layers')
-    if (manifest.get('format')!='putare_ternary_h64_g64_tied_first_v2'
+    if (manifest.get('format') not in SUPPORTED_GPTQ_FORMATS
             or type(model_layers) is not int or model_layers<1
             or manifest.get('quantized_layers')!=model_layers
-            or manifest.get('linear_backend') not in ('reference','hip')):raise ValueError('complete v2 GPTQ manifest required')
+            or manifest.get('linear_backend') not in ('reference','hip')):raise ValueError('complete tied GPTQ manifest required')
     if identity.get('gptq_format')!=manifest['format'] or identity.get('linear_backend')!=manifest['linear_backend']:raise ValueError('GPTQ run identity mismatch')
     if {p.name for p in gptq.glob('layer-*.pt')}!={f'layer-{i:03d}.pt' for i in range(model_layers)}:raise ValueError('GPTQ layer inventory mismatch')
     sig=lambda value:hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':')).encode('utf-8')).hexdigest()

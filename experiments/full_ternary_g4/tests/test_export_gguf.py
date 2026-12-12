@@ -1,3 +1,4 @@
+import pytest
 import hashlib,json,struct,tempfile,unittest
 from pathlib import Path
 import torch
@@ -92,7 +93,8 @@ class IntegrityTests(unittest.TestCase):
         self.assertEqual(norm['eps'],1e-6);self.assertNotIn('signs',norm['fields'])
 
 
-def test_export_v2_candidate_keeps_experts_and_fp32_scales(tmp_path):
+@pytest.mark.parametrize("gptq_format", ("putare_ternary_h64_g64_tied_first_v2", "putare_ternary_h64_g64_tied_lookup_v3"))
+def test_export_candidate_keeps_experts_and_fp32_scales(tmp_path, gptq_format):
     from experiments.full_ternary_g4.export_gguf import export_v2_candidate
     src, original = fixture(tmp_path)
     manifest = {'gguf_sha256': hashlib.sha256(src.read_bytes()).hexdigest(),
@@ -100,7 +102,7 @@ def test_export_v2_candidate_keeps_experts_and_fp32_scales(tmp_path):
     (tmp_path / 'source-manifest.json').write_text(json.dumps(manifest))
     gptq = tmp_path / 'gptq'
     gptq.mkdir()
-    torch.save({'format': 'putare_ternary_h64_g64_tied_first_v2', 'model_layers': 1,
+    torch.save({'format': gptq_format, 'model_layers': 1,
                 'quantized_layers': 1, 'linear_backend': 'reference'}, gptq / 'manifest.pt')
     def state(rows):
         return {'rows': rows, 'width': 64, 'packed_codes': torch.full((rows,16), 0x24, dtype=torch.uint8),
@@ -114,7 +116,7 @@ def test_export_v2_candidate_keeps_experts_and_fp32_scales(tmp_path):
     recipe={'nrep':2}
     torch.save({'method':'dust','step':1,'recipe':recipe,'scales':scale},checkpoint)
     identity={'mode':'full','method':'dust','teacher':{'model.safetensors':'a'*64},
-              'gptq_format':'putare_ternary_h64_g64_tied_first_v2','linear_backend':'reference','dust_recipe':recipe}
+              'gptq_format':gptq_format,'linear_backend':'reference','dust_recipe':recipe}
     (tmp_path/'run-identity.json').write_text(json.dumps(identity))
     signature=lambda v:hashlib.sha256(json.dumps(v,sort_keys=True,separators=(',',':')).encode()).hexdigest()
     rows=[{'id':'one','usable':True}]
@@ -132,7 +134,7 @@ def test_export_v2_candidate_keeps_experts_and_fp32_scales(tmp_path):
     out=GGUF(dst)
     assert result['quality']=='unvalidated'
     ext=json.loads(out.metadata['putare_full_ternary.inventory'])
-    assert ext['quality']=='unvalidated' and ext['gptq_format']=='putare_ternary_h64_g64_tied_first_v2'
+    assert ext['quality']=='unvalidated' and ext['gptq_format']==gptq_format
     old=next(x for x in out.tensors if x.name=='base.model.layers.0.experts.experts.0.down.packed_codes')
     with dst.open('rb') as f:
         f.seek(out.data_offset+old.offset)
@@ -149,7 +151,6 @@ def test_export_v2_candidate_keeps_experts_and_fp32_scales(tmp_path):
         f.seek(out.data_offset+signs.offset)
         assert f.read(signs.nbytes)==bytes([1,255])*32
     assert len([x for x in out.tensors if x.name.startswith('base.model.embed_tokens.weight.ternary.')])==3
-    import pytest
     proof={'sources':{'scales':hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
                       'teacher':{'model.safetensors':'a'*64},
                       'gptq':{name:hashlib.sha256((gptq/name).read_bytes()).hexdigest()
@@ -178,7 +179,6 @@ def test_export_v2_candidate_keeps_experts_and_fp32_scales(tmp_path):
 
 
 def test_export_v2_candidate_rejects_teacher_mismatch_and_legacy(tmp_path):
-    import pytest
     from experiments.full_ternary_g4.export_gguf import export_v2_candidate
     src,_=fixture(tmp_path)
     destination=tmp_path/'v2.gguf'
@@ -192,7 +192,6 @@ def test_export_v2_candidate_rejects_teacher_mismatch_and_legacy(tmp_path):
 
 
 def test_quality_export_requires_verified_205_and_writes_magi_manifest(tmp_path, monkeypatch):
-    import pytest
     from experiments.full_ternary_g4 import export_gguf as exporter, evaluation205
     calls=[]
     proof={'sources':{'model':'m'},'domains':{'aime':{'identity_sha256':'a'},'lcb':{'identity_sha256':'b'}}}

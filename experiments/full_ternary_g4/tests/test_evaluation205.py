@@ -76,10 +76,11 @@ class EvaluationBridgeTests(unittest.TestCase):
         self.assertIs(actual,model)
         self.assertEqual(calls,['quantized','inventory','scales','eval'])
 
-    def test_full_gptq_requires_tied_first_v2(self):
+    def test_full_gptq_accepts_v2_and_v3_only(self):
         manifest = {'format':'putare_ternary_h64_g64_tied_first_v2', 'model_layers':30,
                     'quantized_layers':30, 'linear_backend':'hip'}
         self.module.validate_gptq_manifest(manifest)
+        self.module.validate_gptq_manifest({**manifest, "format": "putare_ternary_h64_g64_tied_lookup_v3"})
         with self.assertRaisesRegex(ValueError, 'GPTQ'):
             self.module.validate_gptq_manifest({**manifest,'format':'putare_dense_h64_g64_v1'})
         with self.assertRaisesRegex(ValueError, 'GPTQ'):
@@ -102,6 +103,12 @@ class EvaluationBridgeTests(unittest.TestCase):
         gptq={'identity':self.module.signature({'run':self.module.signature(identity),'calibration':calibration}),
               'format':'putare_ternary_h64_g64_tied_first_v2','quantized_layers':30,'linear_backend':'reference'}
         self.module.validate_gptq_lineage(identity,calibration,traces,gptq)
+        new_identity={**identity,'gptq_format':'putare_ternary_h64_g64_tied_lookup_v3'}
+        newer={**gptq,'format':new_identity['gptq_format'],
+               'identity':self.module.signature({'run':self.module.signature(new_identity),'calibration':calibration})}
+        self.module.validate_gptq_lineage(new_identity,calibration,traces,newer)
+        with self.assertRaisesRegex(ValueError,'GPTQ'):
+            self.module.validate_gptq_lineage(new_identity,calibration,traces,{**newer,'format':gptq['format']})
         with self.assertRaisesRegex(ValueError,'calibration'):
             self.module.validate_gptq_lineage(identity,[{'id':'changed','usable':True}],traces,gptq)
         with self.assertRaisesRegex(ValueError,'GPTQ'):

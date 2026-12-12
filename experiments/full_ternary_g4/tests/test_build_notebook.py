@@ -41,11 +41,12 @@ def test_18_default_starts_new_dust_pilot_and_bundles_its_runtime(tmp_path):
     builder.build()
     notebook = json.loads((tmp_path / "18_full_ternary_g4.ipynb").read_text(encoding="utf-8"))
     settings = "".join(notebook["cells"][1]["source"])
-    assert 'RUN_ID = "full-ternary-dust-001"' in settings
+    assert 'RUN_ID = "full-ternary-gptq-v3-001"' in settings
     assert 'MODE = "pilot"' in settings
     assert "full-ternary-g4-002" not in json.dumps(notebook)
     with zipfile.ZipFile(tmp_path / "18_full_ternary_g4_source.zip") as bundle:
         manifest = json.loads(bundle.read("SOURCE-MANIFEST.json"))
+        assert bundle.read("quant.py") == (root / "quant.py").read_bytes()
         assert "dust_distill.py" in manifest
         assert "putare_ternary/dust.py" in manifest
         assert {"packed_hip.py", "packed_hip.hip", "expert_packed_hip.py", "dust_depth_grouped.py",

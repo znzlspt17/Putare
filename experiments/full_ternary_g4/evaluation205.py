@@ -13,6 +13,13 @@ import sys
 import tempfile
 from types import SimpleNamespace
 
+try:
+    from experiments.full_ternary_g4.quant import PREVIOUS_GPTQ_FORMAT, SUPPORTED_GPTQ_FORMATS
+except ModuleNotFoundError as exc:
+    if exc.name not in ('experiments', 'experiments.full_ternary_g4', 'experiments.full_ternary_g4.quant'):
+        raise
+    from quant import PREVIOUS_GPTQ_FORMAT, SUPPORTED_GPTQ_FORMATS
+
 CONTEXT_SIZE = 262144
 SAMPLING = {'temperature': 1.0, 'top_p': 0.95, 'top_k': 64}
 
@@ -49,7 +56,7 @@ def validate_checkpoint(checkpoint):
 
 def validate_gptq_manifest(manifest):
     if (not isinstance(manifest, dict)
-            or manifest.get('format') != 'putare_ternary_h64_g64_tied_first_v2'
+            or manifest.get('format') not in SUPPORTED_GPTQ_FORMATS
             or manifest.get('model_layers') != 30 or manifest.get('quantized_layers') != 30
             or manifest.get('linear_backend') not in ('reference', 'hip')):
         raise ValueError('full GPTQ checkpoint required')
@@ -71,8 +78,10 @@ def validate_dust_lineage(identity, checkpoint, state, phase, name):
 def validate_gptq_lineage(identity, calibration, traces, gptq):
     if not calibration or traces.get('calibration') != signature(calibration):
         raise ValueError('calibration trace identity mismatch')
-    if (gptq.get('identity') != signature({'run': signature(identity), 'calibration': calibration})
-            or gptq.get('format') != 'putare_ternary_h64_g64_tied_first_v2'
+    expected_format = identity.get('gptq_format', PREVIOUS_GPTQ_FORMAT)
+    if (expected_format not in SUPPORTED_GPTQ_FORMATS
+            or gptq.get('identity') != signature({'run': signature(identity), 'calibration': calibration})
+            or gptq.get('format') != expected_format
             or gptq.get('quantized_layers') != 30
             or gptq.get('linear_backend') not in ('reference', 'hip')):
         raise ValueError('GPTQ lineage mismatch')
@@ -105,6 +114,8 @@ def source_identity(teacher_dir, gptq_dir, scales):
                    if (row := json.loads(line)).get('usable') is True]
     gptq_identity = torch.load(gptq / 'identity.pt', map_location='cpu', weights_only=True)
     validate_gptq_lineage(identity, calibration, traces, gptq_identity)
+    if gptq_identity['format'] != manifest['format']:
+        raise ValueError('GPTQ format identity mismatch')
     if gptq_identity['linear_backend'] != manifest['linear_backend']:
         raise ValueError('GPTQ backend identity mismatch')
     checkpoint = torch.load(scales, map_location='cpu', weights_only=True)
