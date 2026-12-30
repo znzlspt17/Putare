@@ -310,6 +310,15 @@ def wsl_endpoint_identity(python, endpoint):
     return json.loads(result.stdout)
 
 
+def wsl_environment(python):
+    script = ('import importlib.metadata as m,json,sys; '
+              'names=["gbench","transformers","huggingface-hub","datasets","pandas","numpy","openai","tiktoken","aiohttp"]; '
+              'versions={d.metadata["Name"].lower().replace("_","-"):d.version for d in m.distributions()}; '
+              'print(json.dumps({"python":sys.version, **{k:versions.get(k) for k in names}},sort_keys=True))')
+    result = subprocess.run(['wsl.exe', '--exec', python, '-c', script], check=True, capture_output=True, text=True)
+    return json.loads(result.stdout)
+
+
 def run_suite(harness, python, tokenizer, endpoint, results, suite, *, identity_file, gpqa_csv, hf_cache, bwrap_bin, docker_bin, docker_host, docker_config, max_output_tokens=32768, limit=None):
     if suite not in SUITES:
         raise ValueError('unknown benchmark')
@@ -353,11 +362,12 @@ def run_suite(harness, python, tokenizer, endpoint, results, suite, *, identity_
            'max_output_tokens': max_output_tokens, 'thinking': True, 'mtp': False,
            'endpoint': endpoint, 'command': command, 'identity': identity['identity'], 'model': identity['model'],
            'gbench_runner_sha256': file_sha256(Path(__file__).with_name('gbench_runner.py')),
+           'environment': wsl_environment(python),
            'started_unix': time.time()}
     run_path = result_path / f'putare-{suite}-run.json'
     if run_path.exists():
         previous = json.loads(run_path.read_text(encoding='utf-8'))
-        for key in ('gbench_revision', 'suite', 'tokenizer', 'max_output_tokens', 'thinking', 'mtp', 'endpoint', 'command', 'identity', 'model', 'gbench_runner_sha256'):
+        for key in ('gbench_revision', 'suite', 'tokenizer', 'max_output_tokens', 'thinking', 'mtp', 'endpoint', 'command', 'identity', 'model', 'gbench_runner_sha256', 'environment'):
             if previous.get(key) != run.get(key):
                 raise ValueError('benchmark run identity differs')
     atomic_json(run_path, run)
@@ -371,6 +381,8 @@ def run_suite(harness, python, tokenizer, endpoint, results, suite, *, identity_
     if run['returncode']:
         raise RuntimeError(f'gBench {suite} failed with status {run["returncode"]}')
     validate_harness(harness)
+    if wsl_environment(python) != run['environment']:
+        raise ValueError('benchmark environment changed during run')
     if (json.loads(Path(identity_file).read_text(encoding='utf-8')) != identity
             or wsl_endpoint_identity(python, endpoint) != identity):
         raise ValueError('endpoint identity changed during run')
@@ -465,6 +477,7 @@ def comparison_receipt(records):
     paths = {}
     identities = {}
     runner_sha = None
+    environment = None
     for arm in ('base', 'candidate'):
         for suite in SUITES:
             entry = records[arm][suite]
@@ -475,6 +488,12 @@ def comparison_receipt(records):
             path = Path(entry['result_path'])
             if file_sha256(path) != entry['result_sha256']:
                 raise ValueError(f'{suite} result digest differs')
+            current_environment = entry.get('environment')
+            if not isinstance(current_environment, dict) or not current_environment:
+                raise ValueError('benchmark environment is missing')
+            if environment is not None and environment != current_environment:
+                raise ValueError('benchmark environment changed')
+            environment = current_environment
             current_runner = entry.get('gbench_runner_sha256')
             if not re.fullmatch(r'[a-f0-9]{64}', str(current_runner)):
                 raise ValueError('benchmark adapter identity is missing')
@@ -501,6 +520,7 @@ def comparison_receipt(records):
     report['resident_layers'] = base['resident_layers']
     report['evaluation_sha256'] = base['evaluation_sha256']
     report['gbench_runner_sha256'] = runner_sha
+    report['environment'] = environment
     report['receipt_paths'] = records
     report['sha256'] = digest(report)
     return report

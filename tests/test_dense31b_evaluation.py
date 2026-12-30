@@ -210,7 +210,7 @@ def test_receipt_requires_same_model_and_changed_delta(tmp_path, monkeypatch):
                      'runtime_sha256': 'c' * 64, 'evaluation_sha256': 'd' * 64, 'resident_layers': 0}
             receipt = {'result_path': str(path), 'result_sha256': evaluation.file_sha256(path),
                        'suite': suite, 'returncode': 0, 'harness_clean': True, 'model': model, 'identity': evaluation.digest(model),
-                       'gbench_runner_sha256': 'f' * 64}
+                       'gbench_runner_sha256': 'f' * 64, 'environment': {'numpy': '2.0'}}
             receipt['sha256'] = evaluation.digest(receipt)
             records[arm][suite] = receipt
     report = evaluation.comparison_receipt(records)
@@ -234,3 +234,28 @@ def test_lcb_decoder_rejects_executable_pickle():
     hostile = base64.b64encode(zlib.compress(pickle.dumps(Dangerous()))).decode()
     with pytest.raises(ValueError, match='invalid'):
         decode_lcb_tests(hostile, 'private', 'x')
+
+
+def test_receipt_rejects_runtime_environment_change(tmp_path, monkeypatch):
+    expected = {suite: 1 for suite in evaluation.SUITES}
+    monkeypatch.setattr(evaluation, 'EXPECTED_PROBLEMS', expected)
+    monkeypatch.setattr(evaluation, 'EXPECTED_ATTEMPTS', expected)
+    records = {'base': {}, 'candidate': {}}
+    for arm in records:
+        for suite in evaluation.SUITES:
+            model = {'base_model_sha256':'a'*64, 'delta_manifest_sha256':None if arm=='base' else 'b'*64,
+                     'runtime_sha256':'c'*64,'evaluation_sha256':'d'*64,'resident_layers':0}
+            path = tmp_path / f'{arm}-{suite}.json'
+            row = {'status':'success','accuracy':100.,'eval_name':suite,'thinking':True,
+                   'gbench':{'commit':evaluation.GBENCH_REVISION,'dirty':None},
+                   'run_shape':{'thinking':True}, 'sample_traces':[{'sample_key':'1','source_sample_idx':0,
+                    'attempt_idx':0,'is_correct':True,'permutation':[0,1]}]}
+            path.write_text(json.dumps(row),encoding='utf-8')
+            receipt={'suite':suite,'returncode':0,'harness_clean':True,'identity':evaluation.digest(model),
+                     'model':model,'result_path':str(path),'result_sha256':evaluation.file_sha256(path),
+                     'gbench_runner_sha256':'f'*64,'environment':{'numpy':'2.0'}}
+            if arm == 'candidate' and suite == 'aime': receipt['environment']['numpy'] = '3.0'
+            receipt['sha256'] = evaluation.digest(receipt)
+            records[arm][suite]=receipt
+    with pytest.raises(ValueError, match='environment'):
+        evaluation.comparison_receipt(records)
