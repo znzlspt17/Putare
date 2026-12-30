@@ -196,9 +196,17 @@ class DenseModel:
         layer = self.model.model.layers[layer_index]
         captured = {name: [] for name in projections}
         hooks = []
+        active_mask = None
         for name in projections:
             def capture(module, args, target=name):
-                value = args[0].detach().reshape(-1, args[0].shape[-1]).cpu().clone()
+                value = args[0].detach()
+                if active_mask is not None:
+                    if tuple(value.shape[:-1]) != tuple(active_mask.shape):
+                        raise ValueError('attention mask does not match projection inputs')
+                    value = value[active_mask]
+                else:
+                    value = value.reshape(-1, value.shape[-1])
+                value = value.cpu().clone()
                 captured[target].append(value)
             hooks.append(getattr(layer.mlp, name).register_forward_pre_hook(capture))
         def stop(module, args, output):
@@ -209,6 +217,9 @@ class DenseModel:
                 for batch in input_batches:
                     inputs = {'input_ids': batch} if isinstance(batch, torch.Tensor) else batch
                     inputs = {key: value.to(self.device) for key, value in inputs.items()}
+                    active_mask = inputs.get('attention_mask')
+                    if active_mask is not None:
+                        active_mask = active_mask.bool()
                     try:
                         self.model.model(**inputs, use_cache=False)
                     except _CaptureComplete:
@@ -328,8 +339,10 @@ def _smoke_trace(model, input_ids, device, decode_steps):
                        past_key_values=output.past_key_values, use_cache=True, logits_to_keep=1)
         sync()
     elapsed = time.perf_counter() - decode_start
+    memory = psutil.Process().memory_info()
     return {'logits_sha256': hashes, 'generated_tokens': tokens, 'ttft_seconds': ttft,
-            'decode_tps': decode_steps / elapsed, 'process_rss_bytes': psutil.Process().memory_info().rss,
+            'decode_tps': decode_steps / elapsed, 'process_rss_bytes': memory.rss,
+            'process_peak_working_set_bytes': getattr(memory, 'peak_wset', None),
             'torch_peak_gpu_allocated_bytes': torch.cuda.max_memory_allocated(device) if device.type == 'cuda' else None,
             'torch_peak_gpu_reserved_bytes': torch.cuda.max_memory_reserved(device) if device.type == 'cuda' else None}
 

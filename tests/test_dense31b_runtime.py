@@ -65,6 +65,21 @@ def test_capture_stops_after_selected_layer(tiny_source, tmp_path):
     assert not seen
 
 
+def test_capture_omits_padded_tokens(tiny_source, tmp_path):
+    from experiments.dense31b.gguf import convert
+    from experiments.dense31b.runtime import DenseModel
+
+    source, _ = tiny_source
+    path = tmp_path / 'base.gguf'
+    convert(source, path)
+    loaded = DenseModel(path, device='cpu', load_tokenizer=False)
+    batch = {'input_ids': torch.tensor([[3, 4, 5], [3, 4, 0]]),
+             'attention_mask': torch.tensor([[1, 1, 1], [1, 1, 0]])}
+    captured = loaded.capture_inputs(0, ['gate_proj'], [batch])
+    assert captured['gate_proj'][0].shape == (5, 64)
+    loaded.close()
+
+
 def test_rejects_corrupt_tensor_and_existing_destination(tiny_source, tmp_path):
     from experiments.dense31b.gguf import convert, inspect
 
