@@ -252,18 +252,30 @@ def test_quality_gated_materialization_and_parity(tiny_source, tmp_path, monkeyp
             codes, scales, signs = quantize_projection(weights, lambda: iter([activations]), group=64, tile_width=64)
             entries[name] = (codes, scales, signs, 64)
         store.write_layer(layer, entries)
-    monkeypatch.setattr(evaluation, 'validate_acceptance', lambda *_: {'accepted': True})
+    from experiments.dense31b.gguf import sha256
+    import experiments.dense31b.runtime as runtime_module
+    approved = {'accepted': True, 'device': 'cpu', 'resident_layers': 0,
+                'runtime_sha256': sha256(runtime_module.__file__)}
+    monkeypatch.setattr(evaluation, 'validate_acceptance', lambda *_: approved)
     materialize(base, delta, pending, quality)
     fixture.write_text(json.dumps([{'id': 'short', 'input_ids': [3, 4, 5]},
                                    {'id': 'long', 'input_ids': [3] * 1025}]), encoding='utf-8')
     threads = torch.get_num_threads()
     try:
         torch.set_num_threads(2)
-        result = verify_pending(base, delta, pending, fixture, proof, device='cpu')
+        result = verify_pending(base, delta, pending, fixture, proof, quality=quality, device='cpu')
     finally:
         torch.set_num_threads(threads)
     assert result['status'] == 'exact'
     assert all(len(row['logits_sha256']) == 4 for row in result['rows'])
+    approved['device'] = 'cuda'
+    with pytest.raises(ValueError, match='parity receipt'):
+        publish_pending(base, delta, pending, quality, proof, final)
+    approved['device'] = 'cpu'
+    approved['resident_layers'] = 1
+    with pytest.raises(ValueError, match='parity receipt'):
+        publish_pending(base, delta, pending, quality, proof, final)
+    approved['resident_layers'] = 0
     published = publish_pending(base, delta, pending, quality, proof, final)
     assert published['sha256'] == result['pending_model_sha256']
     assert final.exists() and not pending.exists()

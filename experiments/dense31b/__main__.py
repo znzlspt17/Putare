@@ -23,6 +23,7 @@ def main():
     for name in ('base', 'delta', 'pending', 'fixture', 'receipt'):
         parity.add_argument(name)
     parity.add_argument('--device', default='cuda')
+    parity.add_argument('--quality', required=True)
     publish = commands.add_parser('publish')
     for name in ('base', 'delta', 'pending', 'quality', 'parity', 'destination'):
         publish.add_argument(name)
@@ -54,7 +55,7 @@ def main():
         result = inspect(args.model, args.verify)
     elif args.command == 'verify-pending':
         from .parity import verify_pending
-        print(json.dumps(verify_pending(args.base, args.delta, args.pending, args.fixture, args.receipt, device=args.device), indent=2))
+        print(json.dumps(verify_pending(args.base, args.delta, args.pending, args.fixture, args.receipt, quality=args.quality, device=args.device), indent=2))
         return
     elif args.command == 'quantize':
         from pathlib import Path

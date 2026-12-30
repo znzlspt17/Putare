@@ -10,8 +10,8 @@ from .gguf import sha256
 from .runtime import DenseModel
 
 
-def _arm(path, delta, jobs, device):
-    model = DenseModel(path, delta=delta, device=device, load_tokenizer=False)
+def _arm(path, delta, jobs, device, resident_layers):
+    model = DenseModel(path, delta=delta, device=device, resident_layers=resident_layers, load_tokenizer=False)
     records = []
     try:
         with torch.inference_mode():
@@ -38,7 +38,8 @@ def _arm(path, delta, jobs, device):
     return records
 
 
-def verify_pending(base, delta, pending, fixture, receipt, *, device='cuda'):
+def verify_pending(base, delta, pending, fixture, receipt, *, quality, device='cuda'):
+    from .evaluation import validate_acceptance
     base, delta, pending, fixture, receipt = map(Path, (base, delta, pending, fixture, receipt))
     if pending.suffix != '.pending' or receipt.exists():
         raise ValueError('invalid pending model or receipt destination')
@@ -54,14 +55,18 @@ def verify_pending(base, delta, pending, fixture, receipt, *, device='cuda'):
     pins = {'base_model_sha256': sha256(base), 'delta_manifest_sha256': sha256(delta / 'manifest.json'),
             'pending_model_sha256': sha256(pending), 'fixture_sha256': sha256(fixture),
             'runtime_sha256': sha256(Path(__file__).with_name('runtime.py'))}
-    expected = _arm(base, delta, jobs, device)
-    actual = _arm(pending, None, jobs, device)
+    approved = validate_acceptance(quality, pins['base_model_sha256'], pins['delta_manifest_sha256'])
+    if approved.get('runtime_sha256') != pins['runtime_sha256'] or device != approved.get('device'):
+        raise ValueError('quality runtime or device differs')
+    resident_layers = approved['resident_layers']
+    expected = _arm(base, delta, jobs, device, resident_layers)
+    actual = _arm(pending, None, jobs, device, resident_layers)
     if actual != expected:
         raise ValueError('overlay and physical logits or token output differ')
     if (pins['base_model_sha256'] != sha256(base) or pins['pending_model_sha256'] != sha256(pending)
             or pins['delta_manifest_sha256'] != sha256(delta / 'manifest.json')):
         raise ValueError('model identity changed during parity validation')
-    result = {**pins, 'status': 'exact', 'device': device, 'rows': actual}
+    result = {**pins, 'status': 'exact', 'device': device, 'resident_layers': resident_layers, 'rows': actual}
     with receipt.open('x', encoding='utf-8', newline='\n') as stream:
         json.dump(result, stream, ensure_ascii=False, sort_keys=True, indent=2)
         stream.write('\n')
@@ -78,9 +83,12 @@ def publish_pending(base, delta, pending, quality, parity, destination):
         raise ValueError('publication requires a pending model and new destination in the same directory')
     pins = {'base_model_sha256': sha256(base), 'delta_manifest_sha256': sha256(delta / 'manifest.json'),
             'pending_model_sha256': sha256(pending), 'runtime_sha256': sha256(Path(__file__).with_name('runtime.py'))}
-    validate_acceptance(quality, pins['base_model_sha256'], pins['delta_manifest_sha256'])
+    approved = validate_acceptance(quality, pins['base_model_sha256'], pins['delta_manifest_sha256'])
     proof = json.loads(parity.read_text(encoding='utf-8'))
-    if proof.get('status') != 'exact' or any(proof.get(key) != value for key, value in pins.items()):
+    if (proof.get('status') != 'exact' or any(proof.get(key) != value for key, value in pins.items())
+            or approved.get('runtime_sha256') != pins['runtime_sha256']
+            or proof.get('device') != approved.get('device')
+            or proof.get('resident_layers') != approved.get('resident_layers')):
         raise ValueError('parity receipt does not match model or runtime')
     rows = proof.get('rows', [])
     if (not any(row.get('prompt_tokens', 0) > 1024 for row in rows)

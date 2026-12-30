@@ -134,7 +134,7 @@ class DenseModel:
             for name, module in self.model.model.named_children():
                 if name != 'layers':
                     module.to(self.device)
-            self.model.lm_head.to(self.device)
+            self.model.lm_head.weight = self.model.model.embed_tokens.weight
             for index, layer in enumerate(self.model.model.layers):
                 if index < resident_layers:
                     _stage_layer(layer, ())
@@ -289,7 +289,7 @@ def _source_model(source, device, resident_layers):
         for name, module in model.model.named_children():
             if name != 'layers':
                 module.to(device)
-        model.lm_head.to(device)
+        model.lm_head.weight = model.model.embed_tokens.weight
         for index, layer in enumerate(model.model.layers):
             if index < resident_layers:
                 _stage_layer(layer, ())

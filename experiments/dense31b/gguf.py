@@ -202,7 +202,9 @@ def materialize(base, delta, destination, quality):
     if destination.exists() or destination == base:
         raise FileExistsError('destination already exists')
     original = inspect(base, verify=True)
-    validate_acceptance(quality, original['sha256'], sha256(delta / 'manifest.json'))
+    approved = validate_acceptance(quality, original['sha256'], sha256(delta / 'manifest.json'))
+    if approved.get('runtime_sha256') != sha256(Path(__file__).with_name('runtime.py')):
+        raise ValueError('quality receipt runtime differs')
     if original['quantized']:
         raise ValueError('expected an unmodified baseline')
     manifest = json.loads((delta / 'manifest.json').read_text(encoding='utf-8'))
