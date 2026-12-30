@@ -13,7 +13,7 @@ import torch
 from transformers import AutoTokenizer, Gemma4ForCausalLM, Gemma4TextConfig, GenerationConfig
 from transformers.models.gemma4.modeling_gemma4 import Gemma4TextRotaryEmbedding
 
-from .gguf import ASSETS, PREFIX, inspect
+from .gguf import ASSETS, PREFIX, inspect, sha256
 
 DTYPES = {'BF16': torch.bfloat16, 'F16': torch.float16, 'F32': torch.float32,
           'I8': torch.int8, 'U8': torch.uint8}
@@ -345,6 +345,11 @@ def smoke(source, base, token_ids, *, device='cuda', decode_steps=8, resident_la
     config = json.loads((Path(source) / 'config.json').read_text(encoding='utf-8'))['text_config']
     if resident_layers > config['num_hidden_layers']:
         raise ValueError('resident layer count exceeds model layers')
+    details = inspect(base, verify=True)
+    source_path = Path(source)
+    source_hashes = {name: sha256(source_path / name) for name in details['sources']}
+    if source_hashes != details['sources']:
+        raise ValueError('source files differ from baseline GGUF provenance')
     inputs = torch.tensor([token_ids], dtype=torch.long, device=device)
     with torch.inference_mode():
         source_model = _source_model(source, device, resident_layers)
@@ -361,5 +366,8 @@ def smoke(source, base, token_ids, *, device='cuda', decode_steps=8, resident_la
         finally:
             runtime.close()
     return {'source': reference, 'gguf': actual, 'resident_layers': resident_layers,
+            'base_model_sha256': details['sha256'], 'source_revision': details['source_revision'],
+            'source_file_sha256': source_hashes,
+            'input_tokens_sha256': hashlib.sha256(inputs.cpu().numpy().tobytes()).hexdigest(),
             'logits_exact': reference['logits_sha256'] == actual['logits_sha256'],
             'tokens_exact': reference['generated_tokens'] == actual['generated_tokens']}
