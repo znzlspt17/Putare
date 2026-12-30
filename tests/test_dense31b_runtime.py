@@ -197,6 +197,24 @@ def test_smoke_compares_source_and_gguf_with_cached_decode(tiny_source, tmp_path
     assert result['gguf']['decode_tps'] > 0
 
 
+def test_cpu_streamed_layers_match_source_and_release(tiny_source, tmp_path):
+    from experiments.dense31b.gguf import convert
+    from experiments.dense31b.runtime import DenseModel, smoke
+    source, _ = tiny_source
+    path = tmp_path / 'base.gguf'
+    convert(source, path)
+    model = DenseModel(path, device='cpu', load_tokenizer=False, stream_cpu=True)
+    assert all(p.device.type == 'meta' for layer in model.model.model.layers for p in layer.parameters())
+    with torch.no_grad():
+        output = model.model(torch.tensor([[3, 4, 5]]), use_cache=True)
+        model.model(torch.tensor([[6]]), past_key_values=output.past_key_values, use_cache=True)
+    assert all(p.device.type == 'meta' for layer in model.model.model.layers for p in layer.parameters())
+    del output
+    model.close()
+    result = smoke(source, path, [3, 4, 5], device='cpu', decode_steps=2, stream_cpu=True)
+    assert result['logits_exact'] and result['tokens_exact']
+
+
 def test_rejects_cpu_resident_layers(tiny_source, tmp_path):
     from experiments.dense31b.gguf import convert
     from experiments.dense31b.runtime import DenseModel

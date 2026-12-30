@@ -13,7 +13,7 @@ import torch
 from transformers import AutoTokenizer, Gemma4ForCausalLM, Gemma4TextConfig, GenerationConfig
 from transformers.models.gemma4.modeling_gemma4 import Gemma4TextRotaryEmbedding
 
-from .gguf import ASSETS, PREFIX, inspect, sha256
+from .gguf import ASSETS, PREFIX, _source_tensors, inspect, sha256
 
 DTYPES = {'BF16': torch.bfloat16, 'F16': torch.float16, 'F32': torch.float32,
           'I8': torch.int8, 'U8': torch.uint8}
@@ -48,8 +48,52 @@ def _unstage_layer(module, args, output):
     module._dense_cpu_tensors = []
 
 
+def _enable_cpu_stream(model, tensors):
+    hooks = []
+    for index, layer in enumerate(model.model.layers):
+        entries = []
+        prefix = f'{PREFIX}layers.{index}.'
+        for child_name, child in layer.named_modules():
+            for registry in ('_parameters', '_buffers'):
+                for name, value in list(getattr(child, registry).items()):
+                    if value is None:
+                        continue
+                    key = prefix + (child_name + '.' if child_name else '') + name
+                    info = tensors[key]
+                    placeholder = torch.empty(value.shape, dtype=value.dtype, device='meta')
+                    if registry == '_parameters':
+                        placeholder = torch.nn.Parameter(placeholder, requires_grad=False)
+                    getattr(child, registry)[name] = placeholder
+                    entries.append((child, registry, name, placeholder, info))
+
+        def load(module, args, records=entries):
+            try:
+                for child, registry, name, placeholder, info in records:
+                    raw = bytearray(info['size'])
+                    with Path(info['path']).open('rb') as stream:
+                        stream.seek(info['start'])
+                        if stream.readinto(raw) != len(raw):
+                            raise ValueError('truncated streamed tensor')
+                    value = torch.frombuffer(raw, dtype=DTYPES[info['dtype']]).reshape(info['shape'])
+                    if registry == '_parameters':
+                        value = torch.nn.Parameter(value, requires_grad=False)
+                    getattr(child, registry)[name] = value
+            except BaseException:
+                for child, registry, name, placeholder, info in records:
+                    getattr(child, registry)[name] = placeholder
+                raise
+
+        def release(module, args, output, records=entries):
+            for child, registry, name, placeholder, info in records:
+                getattr(child, registry)[name] = placeholder
+
+        hooks.append(layer.register_forward_pre_hook(load))
+        hooks.append(layer.register_forward_hook(release, always_call=True))
+    return hooks
+
+
 class DenseModel:
-    def __init__(self, path, *, delta=None, device='cuda', resident_layers=0, load_tokenizer=True, verify=True):
+    def __init__(self, path, *, delta=None, device='cuda', resident_layers=0, load_tokenizer=True, verify=True, stream_cpu=False):
         self.path = Path(path).resolve()
         self.device = torch.device(device)
         if self.device.type not in ('cpu', 'cuda') or self.device.index not in (None, 0):
@@ -59,6 +103,8 @@ class DenseModel:
         if self.device.type == 'cuda' and (not torch.cuda.is_available() or not torch.version.hip):
             raise ValueError('a ROCm GPU is required')
         self.details = inspect(self.path, verify=verify)
+        if stream_cpu and (self.device.type != 'cpu' or delta is not None or self.details['quantized']):
+            raise ValueError('CPU streaming requires an unmodified BF16 baseline')
         self._file = self.path.open('rb')
         self._map = mmap.mmap(self._file.fileno(), 0, access=mmap.ACCESS_READ)
         self._assets_dir = None
@@ -129,6 +175,8 @@ class DenseModel:
             raise ValueError(f'uninitialized model buffers: {meta_buffers}')
         self.model.eval()
         self._hooks = []
+        if stream_cpu:
+            self._hooks.extend(_enable_cpu_stream(self.model, self.details['tensors']))
         if self.device.type == 'cuda':
             # 최상위 입력·출력 텐서는 상주시키고 decoder 하나씩만 전송한다.
             for name, module in self.model.model.named_children():
@@ -268,7 +316,7 @@ class DenseModel:
                 self.replace_projection(layer, name.split('.')[-2], codes, scales, signs, group=group)
 
 
-def _source_model(source, device, resident_layers):
+def _source_model(source, device, resident_layers, stream_cpu=False):
     from safetensors import safe_open
 
     source = Path(source)
@@ -307,6 +355,9 @@ def _source_model(source, device, resident_layers):
                 continue
             layer.register_forward_pre_hook(_stage_layer)
             layer.register_forward_hook(_unstage_layer, always_call=True)
+    if stream_cpu:
+        tensors = {item['name']: item for shard in sorted(source.glob('*.safetensors')) for item in _source_tensors(shard)}
+        _enable_cpu_stream(model, tensors)
     return model.eval()
 
 
@@ -347,8 +398,10 @@ def _smoke_trace(model, input_ids, device, decode_steps):
             'torch_peak_gpu_reserved_bytes': torch.cuda.max_memory_reserved(device) if device.type == 'cuda' else None}
 
 
-def smoke(source, base, token_ids, *, device='cuda', decode_steps=8, resident_layers=0):
+def smoke(source, base, token_ids, *, device='cuda', decode_steps=8, resident_layers=0, stream_cpu=False):
     device = torch.device(device)
+    if stream_cpu and device.type != 'cpu':
+        raise ValueError('CPU streaming requires cpu device')
     if not token_ids or any(type(token) is not int or token < 0 for token in token_ids) or decode_steps < 1:
         raise ValueError('invalid smoke tokens or decode count')
     if device.type == 'cuda' and (not torch.cuda.is_available() or not torch.version.hip):
@@ -365,7 +418,7 @@ def smoke(source, base, token_ids, *, device='cuda', decode_steps=8, resident_la
         raise ValueError('source files differ from baseline GGUF provenance')
     inputs = torch.tensor([token_ids], dtype=torch.long, device=device)
     with torch.inference_mode():
-        source_model = _source_model(source, device, resident_layers)
+        source_model = _source_model(source, device, resident_layers, stream_cpu)
         try:
             reference = _smoke_trace(source_model, inputs, device, decode_steps)
         finally:
@@ -373,7 +426,7 @@ def smoke(source, base, token_ids, *, device='cuda', decode_steps=8, resident_la
             gc.collect()
             if device.type == 'cuda':
                 torch.cuda.empty_cache()
-        runtime = DenseModel(base, device=str(device), resident_layers=resident_layers, load_tokenizer=False)
+        runtime = DenseModel(base, device=str(device), resident_layers=resident_layers, load_tokenizer=False, stream_cpu=stream_cpu)
         try:
             actual = _smoke_trace(runtime.model, inputs, device, decode_steps)
         finally:

@@ -45,6 +45,7 @@ def main():
     smoke.add_argument('--tokens', type=int, nargs='+', default=[2, 3, 4, 5])
     smoke.add_argument('--device', choices=('cpu', 'cuda'), default='cuda')
     smoke.add_argument('--resident-layers', type=int, default=0)
+    smoke.add_argument('--stream-cpu', action='store_true')
     smoke.add_argument('--decode-steps', type=int, default=8)
     args = parser.parse_args()
     if args.command == 'convert':
@@ -81,7 +82,7 @@ def main():
     elif args.command == 'smoke':
         from .runtime import smoke
         result = smoke(args.source, args.base, args.tokens, device=args.device, decode_steps=args.decode_steps,
-                       resident_layers=args.resident_layers)
+                       resident_layers=args.resident_layers, stream_cpu=args.stream_cpu)
         print(json.dumps(result, indent=2))
         if not result['logits_exact'] or not result['tokens_exact']:
             raise SystemExit('source and GGUF inference differ')
