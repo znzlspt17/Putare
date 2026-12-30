@@ -10,13 +10,28 @@ import torch
 from .quantization import quantize_projection
 
 
+def tokenized_sha256(sequences):
+    digest = hashlib.sha256()
+    for sequence in sequences:
+        digest.update(struct.pack('<Q', len(sequence)))
+        for token in sequence:
+            digest.update(struct.pack('<Q', int(token)))
+    return digest.hexdigest()
+
+
 def calibrate_mlp(runtime, batches, store, *, device='cpu', progress=None):
     settings = store.manifest['settings']
-    if set(settings) != {'group', 'tile_width', 'row_chunk', 'damp', 'seed'}:
+    required = {'group', 'tile_width', 'row_chunk', 'damp', 'seed', 'tokenized_sha256'}
+    if (set(settings) != required or not isinstance(settings['tokenized_sha256'], str)
+            or len(settings['tokenized_sha256']) != 64
+            or any(char not in '0123456789abcdef' for char in settings['tokenized_sha256'])):
         raise ValueError('invalid pinned quantization settings')
     if not batches or any(batch['input_ids'].shape[0] != 1 or not bool(batch['attention_mask'].all())
                           for batch in batches):
         raise ValueError('calibration requires unpadded single-record batches')
+    actual_token_hash = tokenized_sha256(batch['input_ids'][0].tolist() for batch in batches)
+    if actual_token_hash != settings['tokenized_sha256']:
+        raise ValueError('calibration token hash differs from manifest')
     layer_count = runtime.model.config.num_hidden_layers
     if len(store.completed_layers) > layer_count:
         raise ValueError('delta has too many layers')
@@ -68,7 +83,6 @@ def load_calibration(path, tokenizer, *, max_tokens=2048, batch_size=1):
     if any(sum(row.get('domain') == domain for row in rows) != 16 for domain in domains):
         raise ValueError('calibration domains must each have 16 records')
     records, sequences = [], []
-    digest = hashlib.sha256()
     for row in rows:
         messages = row.get('messages')
         if (not isinstance(messages, list) or len(messages) != 2
@@ -82,12 +96,6 @@ def load_calibration(path, tokenizer, *, max_tokens=2048, batch_size=1):
             raise ValueError('tokenizer returned invalid calibration tokens')
         if len(tokens) > max_tokens:
             raise ValueError(f'calibration record {row["id"]} exceeds {max_tokens} tokens')
-        identity = row['id'].encode('utf-8')
-        digest.update(struct.pack('<Q', len(identity)))
-        digest.update(identity)
-        digest.update(struct.pack('<Q', len(tokens)))
-        for token in tokens:
-            digest.update(struct.pack('<Q', token))
         records.append({'id': row['id'], 'domain': row['domain'], 'tokens': len(tokens)})
         sequences.append(tokens)
     batches = []
@@ -103,5 +111,5 @@ def load_calibration(path, tokenizer, *, max_tokens=2048, batch_size=1):
             input_ids[index, :len(sequence)] = torch.tensor(sequence, dtype=torch.long)
             attention[index, :len(sequence)] = 1
         batches.append({'input_ids': input_ids, 'attention_mask': attention})
-    return {'source_sha256': source_sha256, 'tokenized_sha256': digest.hexdigest(),
+    return {'source_sha256': source_sha256, 'tokenized_sha256': tokenized_sha256(sequences),
             'records': records, 'batches': batches}

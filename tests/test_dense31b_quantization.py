@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from experiments.dense31b.delta import DeltaStore
-from experiments.dense31b.calibration import calibrate_mlp, load_calibration
+from experiments.dense31b.calibration import calibrate_mlp, load_calibration, tokenized_sha256
 from experiments.dense31b.quantization import TernaryLinear, quantize_projection
 
 
@@ -127,7 +127,8 @@ def test_layer_calibration_applies_gate_up_before_capturing_down(monkeypatch, tm
     monkeypatch.setattr(calibration, 'quantize_projection', fake_quant)
     base = tmp_path / 'base.gguf'
     base.write_bytes(b'base')
-    settings = {'group': 64, 'tile_width': 64, 'row_chunk': 2, 'damp': 0.01, 'seed': 0}
+    settings = {'group': 64, 'tile_width': 64, 'row_chunk': 2, 'damp': 0.01, 'seed': 0,
+                'tokenized_sha256': tokenized_sha256([[1, 1, 1]])}
     store = DeltaStore.create(tmp_path / 'delta', base, 'a' * 64, settings)
     batches = [{'input_ids': torch.ones(1, 3, dtype=torch.long), 'attention_mask': torch.ones(1, 3, dtype=torch.long)}]
     calibrate_mlp(Runtime(), batches, store, device='cpu')
