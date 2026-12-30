@@ -276,13 +276,15 @@ def paired_suite(suite, base, candidate, *, expected_items=None, expected_attemp
     computed_base, computed_candidate = 100 * sum(left.values()) / expected, 100 * sum(right.values()) / expected
     if abs(base_score - computed_base) > 0.011 or abs(candidate_score - computed_candidate) > 0.011:
         raise ValueError(f'{suite} score does not match complete traces')
+    base_correct, candidate_correct = sum(left.values()), sum(right.values())
     return {'google_published_percent': GOOGLE_SCORES[suite], 'base_percent': base_score,
             'candidate_percent': candidate_score, 'score_loss_pp': base_score - candidate_score,
             'base_only': sum(a and not right[k] for k, a in left.items()),
             'candidate_only': sum(not a and right[k] for k, a in left.items()),
             'both_correct': sum(a and right[k] for k, a in left.items()),
             'both_wrong': sum(not a and not right[k] for k, a in left.items()),
-            'samples': expected, 'meets_90_percent': candidate_score >= 0.9 * base_score if base_score > 0 else None}
+            'base_correct': base_correct, 'candidate_correct': candidate_correct,
+            'samples': expected, 'meets_90_percent': 10 * candidate_correct >= 9 * base_correct if base_correct else None}
 
 
 def validate_harness(path):

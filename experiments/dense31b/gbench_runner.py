@@ -57,23 +57,24 @@ class _StringUnpickler(pickle.Unpickler):
 
 def decode_lcb_tests(raw, field, qid):
     if isinstance(raw, list):
-        return [row for row in raw if isinstance(row, dict)]
-    text = str(raw)
-    try:
-        decoded = json.loads(text)
-    except (TypeError, ValueError):
+        decoded = raw
+    else:
+        text = str(raw)
         try:
-            packed = base64.b64decode(text.encode('utf-8'), validate=True)
-            unpacked = zlib.decompress(packed)
-            value = _StringUnpickler(io.BytesIO(unpacked)).load()
-            if not isinstance(value, str):
-                raise ValueError('pickled value must be a string')
-            decoded = json.loads(value)
-        except Exception as exc:
-            raise ValueError(f'invalid {field} for question {qid}') from exc
-    if not isinstance(decoded, list):
+            decoded = json.loads(text)
+        except (TypeError, ValueError):
+            try:
+                packed = base64.b64decode(text.encode('utf-8'), validate=True)
+                unpacked = zlib.decompress(packed)
+                value = _StringUnpickler(io.BytesIO(unpacked)).load()
+                if not isinstance(value, str):
+                    raise ValueError('pickled value must be a string')
+                decoded = json.loads(value)
+            except Exception as exc:
+                raise ValueError(f'invalid {field} for question {qid}') from exc
+    if not isinstance(decoded, list) or any(not isinstance(row, dict) for row in decoded):
         raise ValueError(f'invalid {field} for question {qid}')
-    return [row for row in decoded if isinstance(row, dict)]
+    return decoded
 
 
 def install_lcb_override(lcb, datasets):

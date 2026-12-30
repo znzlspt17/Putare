@@ -259,3 +259,25 @@ def test_receipt_rejects_runtime_environment_change(tmp_path, monkeypatch):
             records[arm][suite]=receipt
     with pytest.raises(ValueError, match='environment'):
         evaluation.comparison_receipt(records)
+
+
+def test_gate_uses_exact_counts_before_score_rounding():
+    total = 12032
+    def result(correct):
+        return {'status': 'success', 'accuracy': round(correct / total * 100, 2),
+                'sample_traces': [{'sample_key': str(i), 'attempt_idx': 0, 'is_correct': i < correct}
+                                  for i in range(total)]}
+    base, candidate = result(8003), result(7202)
+    assert candidate['accuracy'] >= 0.9 * base['accuracy']
+    assert evaluation.paired_suite('mmlu_pro', base, candidate, expected_items=total)['meets_90_percent'] is False
+
+
+def test_lcb_decoder_rejects_invalid_test_records():
+    import base64
+    import pickle
+    import zlib
+    from experiments.dense31b.gbench_runner import decode_lcb_tests
+    for value in ([{'input':'a'}, 'bad'], '[{"input":"a"},null]',
+                  base64.b64encode(zlib.compress(pickle.dumps('[{"input":"a"},null]'))).decode()):
+        with pytest.raises(ValueError, match='invalid'):
+            decode_lcb_tests(value, 'private', 'x')
