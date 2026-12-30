@@ -210,7 +210,7 @@ def test_receipt_requires_same_model_and_changed_delta(tmp_path, monkeypatch):
                      'runtime_sha256': 'c' * 64, 'evaluation_sha256': 'd' * 64, 'resident_layers': 0, 'device': 'cuda'}
             receipt = {'result_path': str(path), 'result_sha256': evaluation.file_sha256(path),
                        'suite': suite, 'returncode': 0, 'harness_clean': True, 'model': model, 'identity': evaluation.digest(model),
-                       'gbench_runner_sha256': 'f' * 64, 'environment': {'numpy': '2.0'}}
+                       'gbench_runner_sha256': 'f' * 64, 'environment': {'numpy': '2.0'}, 'request_timeout_seconds': 86400}
             receipt['sha256'] = evaluation.digest(receipt)
             records[arm][suite] = receipt
     report = evaluation.comparison_receipt(records)
@@ -253,7 +253,7 @@ def test_receipt_rejects_runtime_environment_change(tmp_path, monkeypatch):
             path.write_text(json.dumps(row),encoding='utf-8')
             receipt={'suite':suite,'returncode':0,'harness_clean':True,'identity':evaluation.digest(model),
                      'model':model,'result_path':str(path),'result_sha256':evaluation.file_sha256(path),
-                     'gbench_runner_sha256':'f'*64,'environment':{'numpy':'2.0'}}
+                     'gbench_runner_sha256':'f'*64,'environment':{'numpy':'2.0'},'request_timeout_seconds':86400}
             if arm == 'candidate' and suite == 'aime': receipt['environment']['numpy'] = '3.0'
             receipt['sha256'] = evaluation.digest(receipt)
             records[arm][suite]=receipt
@@ -300,7 +300,41 @@ def test_acceptance_receipt_preserves_evaluation_device(tmp_path, monkeypatch):
             path.write_text(json.dumps(result),encoding='utf-8')
             receipt={'suite':suite,'returncode':0,'harness_clean':True,'identity':evaluation.digest(model),
                      'model':model,'result_path':str(path),'result_sha256':evaluation.file_sha256(path),
-                     'gbench_runner_sha256':'f'*64,'environment':{'numpy':'2.0'}}
+                     'gbench_runner_sha256':'f'*64,'environment':{'numpy':'2.0'},'request_timeout_seconds':86400}
             receipt['sha256']=evaluation.digest(receipt)
             records[arm][suite]=receipt
     assert evaluation.comparison_receipt(records)['device'] == 'cuda'
+
+
+def test_gbench_timeout_is_forwarded_and_sealed(tmp_path, monkeypatch):
+    from experiments.dense31b import gbench_runner
+    csv = tmp_path / 'gpqa.csv'
+    csv.write_text('fixture', encoding='utf8')
+    monkeypatch.setattr(gbench_runner, 'GPQA_SHA256', evaluation.file_sha256(csv))
+    monkeypatch.setattr(evaluation, 'validate_harness', lambda p: Path(p))
+    monkeypatch.setattr(evaluation, 'wsl_path', lambda p: '/mnt/d/fixture')
+    monkeypatch.setattr(evaluation, 'wsl_environment', lambda p: {'python': '3.12'})
+    identity = {'identity': evaluation.digest({'test': 1}), 'model': {'test': 1}}
+    monkeypatch.setattr(evaluation, 'wsl_endpoint_identity', lambda *args: identity)
+    ident = tmp_path / 'identity.json'
+    ident.write_text(json.dumps(identity), encoding='utf8')
+    results = tmp_path / 'results'
+    def execute(command, check):
+        assert 'GBENCH_REQUEST_TIMEOUT_S=86400' in command
+        assert 'PUTARE_MMLU_TIMEOUT_S=86400' in command
+        (results / 'eval_aime_result.json').write_text('{}', encoding='utf8')
+        return type('Completed', (), {'returncode': 0})()
+    monkeypatch.setattr(evaluation.subprocess, 'run', execute)
+    out = evaluation.run_suite(tmp_path, '/python', tmp_path, 'http://localhost:8080/v1', results,
+        'aime', identity_file=ident, gpqa_csv=csv, hf_cache=tmp_path/'cache', bwrap_bin='/bwrap',
+        docker_bin='/docker', docker_host='unix:///sock', docker_config='/config', request_timeout_seconds=86400)
+    assert out['request_timeout_seconds'] == 86400
+
+
+def test_mmlu_timeout_override_rejects_invalid_values():
+    from types import SimpleNamespace
+    from experiments.dense31b.gbench_runner import install_mmlu_timeout
+    target = SimpleNamespace(REQUEST_TIMEOUT_S=3600.0)
+    install_mmlu_timeout(target, '86400')
+    assert target.REQUEST_TIMEOUT_S == 86400
+    with pytest.raises(ValueError): install_mmlu_timeout(target, '0')

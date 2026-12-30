@@ -321,13 +321,15 @@ def wsl_environment(python):
     return json.loads(result.stdout)
 
 
-def run_suite(harness, python, tokenizer, endpoint, results, suite, *, identity_file, gpqa_csv, hf_cache, bwrap_bin, docker_bin, docker_host, docker_config, max_output_tokens=32768, limit=None):
+def run_suite(harness, python, tokenizer, endpoint, results, suite, *, identity_file, gpqa_csv, hf_cache, bwrap_bin, docker_bin, docker_host, docker_config, max_output_tokens=32768, limit=None, request_timeout_seconds=86400):
     if suite not in SUITES:
         raise ValueError('unknown benchmark')
     if not python.startswith('/') or not endpoint.startswith(('http://127.0.0.1:', 'http://localhost:')):
         raise ValueError('expected a WSL Python path and local endpoint')
     if type(max_output_tokens) is not int or not 1 <= max_output_tokens <= 262143:
         raise ValueError('invalid output token budget')
+    if type(request_timeout_seconds) is not int or request_timeout_seconds <= 0:
+        raise ValueError('invalid request timeout')
     harness = validate_harness(harness)
     result_path = Path(results).resolve()
     result_path.mkdir(parents=True, exist_ok=True)
@@ -352,7 +354,9 @@ def run_suite(harness, python, tokenizer, endpoint, results, suite, *, identity_
            'GBENCH_LCB_VERSION=release_v6', 'GBENCH_LCB_INCLUDE_TEST_GEN=0',
            'GBENCH_LCB_INCLUDE_SELF_REPAIR=0', f'PYTHONPATH={linux_harness}',
            f'PATH={bwrap_bin}:{docker_bin}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-           f'DOCKER_HOST={docker_host}', f'DOCKER_CONFIG={docker_config}']
+           f'DOCKER_HOST={docker_host}', f'DOCKER_CONFIG={docker_config}',
+           f'GBENCH_REQUEST_TIMEOUT_S={request_timeout_seconds}',
+           f'PUTARE_MMLU_TIMEOUT_S={request_timeout_seconds}']
     command = ['wsl.exe', '--cd', linux_harness, '--exec', 'env', *env, python, linux_runner, suite, linux_csv,
                '--evals-only', '--remote-endpoint', endpoint, '--models', MODEL_ID,
                '--tokenizer', linux_tokenizer, '--evals', suite, '--eval-thinking',
@@ -361,7 +365,8 @@ def run_suite(harness, python, tokenizer, endpoint, results, suite, *, identity_
     if limit is not None:
         command.extend(['--eval-limit', str(limit)])
     run = {'gbench_revision': GBENCH_REVISION, 'suite': suite, 'tokenizer': linux_tokenizer,
-           'max_output_tokens': max_output_tokens, 'thinking': True, 'mtp': False,
+           'max_output_tokens': max_output_tokens, 'request_timeout_seconds': request_timeout_seconds,
+           'thinking': True, 'mtp': False,
            'endpoint': endpoint, 'command': command, 'identity': identity['identity'], 'model': identity['model'],
            'gbench_runner_sha256': file_sha256(Path(__file__).with_name('gbench_runner.py')),
            'environment': wsl_environment(python),
@@ -369,7 +374,7 @@ def run_suite(harness, python, tokenizer, endpoint, results, suite, *, identity_
     run_path = result_path / f'putare-{suite}-run.json'
     if run_path.exists():
         previous = json.loads(run_path.read_text(encoding='utf-8'))
-        for key in ('gbench_revision', 'suite', 'tokenizer', 'max_output_tokens', 'thinking', 'mtp', 'endpoint', 'command', 'identity', 'model', 'gbench_runner_sha256', 'environment'):
+        for key in ('gbench_revision', 'suite', 'tokenizer', 'max_output_tokens', 'request_timeout_seconds', 'thinking', 'mtp', 'endpoint', 'command', 'identity', 'model', 'gbench_runner_sha256', 'environment'):
             if previous.get(key) != run.get(key):
                 raise ValueError('benchmark run identity differs')
     atomic_json(run_path, run)
@@ -480,6 +485,7 @@ def comparison_receipt(records):
     identities = {}
     runner_sha = None
     environment = None
+    request_timeout = None
     for arm in ('base', 'candidate'):
         for suite in SUITES:
             entry = records[arm][suite]
@@ -490,6 +496,12 @@ def comparison_receipt(records):
             path = Path(entry['result_path'])
             if file_sha256(path) != entry['result_sha256']:
                 raise ValueError(f'{suite} result digest differs')
+            current_timeout = entry.get('request_timeout_seconds')
+            if type(current_timeout) is not int or current_timeout <= 0:
+                raise ValueError('benchmark request timeout is missing')
+            if request_timeout is not None and request_timeout != current_timeout:
+                raise ValueError('benchmark request timeout differs')
+            request_timeout = current_timeout
             current_environment = entry.get('environment')
             if not isinstance(current_environment, dict) or not current_environment:
                 raise ValueError('benchmark environment is missing')
@@ -525,6 +537,7 @@ def comparison_receipt(records):
     report['evaluation_sha256'] = base['evaluation_sha256']
     report['gbench_runner_sha256'] = runner_sha
     report['environment'] = environment
+    report['request_timeout_seconds'] = request_timeout
     report['receipt_paths'] = records
     report['sha256'] = digest(report)
     return report
@@ -581,6 +594,7 @@ def main():
     suite.add_argument('--results', type=Path, required=True)
     suite.add_argument('--suite', choices=SUITES, required=True)
     suite.add_argument('--max-output-tokens', type=int, default=32768)
+    suite.add_argument('--request-timeout-seconds', type=int, default=86400)
     suite.add_argument('--limit', type=int)
     compare = sub.add_parser('compare')
     compare.add_argument('--base-dir', type=Path, required=True)
@@ -620,7 +634,8 @@ def main():
         run_suite(args.harness, args.wsl_python, args.tokenizer, args.endpoint, args.results, args.suite,
                   identity_file=args.identity_file, gpqa_csv=args.gpqa_csv, hf_cache=args.hf_cache, bwrap_bin=args.bwrap_bin,
                   docker_bin=args.docker_bin, docker_host=args.docker_host, docker_config=args.docker_config,
-                  max_output_tokens=args.max_output_tokens, limit=args.limit)
+                  max_output_tokens=args.max_output_tokens, limit=args.limit,
+                  request_timeout_seconds=args.request_timeout_seconds)
     else:
         records = {arm: {name: json.loads((directory / f'putare-{name}-run.json').read_text(encoding='utf-8'))
                          for name in SUITES}

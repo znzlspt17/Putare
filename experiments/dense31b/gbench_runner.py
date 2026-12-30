@@ -5,6 +5,7 @@ import base64
 import csv
 import io
 import json
+import os
 import pickle
 import zlib
 import hashlib
@@ -98,6 +99,14 @@ def install_lcb_override(lcb, datasets):
     lcb._decode_test_cases = decode_lcb_tests
 
 
+
+def install_mmlu_timeout(module, value):
+    timeout = int(value)
+    if timeout <= 0:
+        raise ValueError('invalid MMLU request timeout')
+    module.REQUEST_TIMEOUT_S = float(timeout)
+
+
 def main():
     if len(sys.argv) < 3:
         raise ValueError('usage: gbench_runner.py SUITE GPQA_CSV [gbench flags]')
@@ -109,7 +118,10 @@ def main():
         import datasets
         from gbench.runners.eval_suites import lcb
         install_lcb_override(lcb, datasets)
-    elif suite not in ('aime', 'mmlu_pro'):
+    elif suite == 'mmlu_pro':
+        from gbench.runners.eval_suites import mmlu_pro
+        install_mmlu_timeout(mmlu_pro, os.environ.get('PUTARE_MMLU_TIMEOUT_S', '86400'))
+    elif suite != 'aime':
         raise ValueError('unknown benchmark')
     from gbench.cli import main as gbench_main
     sys.argv = ['gbench', *sys.argv[3:]]
