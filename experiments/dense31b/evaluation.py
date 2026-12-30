@@ -509,6 +509,7 @@ def comparison_receipt(records):
     base, candidate = identities['base'], identities['candidate']
     keys = ('base_model_sha256', 'runtime_sha256', 'evaluation_sha256')
     if (any(not re.fullmatch(r'[a-f0-9]{64}', str(base.get(k))) or base.get(k) != candidate.get(k) for k in keys)
+            or base.get('device') != 'cuda' or candidate.get('device') != base['device']
             or type(base.get('resident_layers')) is not int or base['resident_layers'] != candidate.get('resident_layers')
             or base.get('delta_manifest_sha256') is not None
             or not re.fullmatch(r'[a-f0-9]{64}', str(candidate.get('delta_manifest_sha256')))):
@@ -520,6 +521,7 @@ def comparison_receipt(records):
     report['delta_manifest_sha256'] = candidate['delta_manifest_sha256']
     report['runtime_sha256'] = base['runtime_sha256']
     report['resident_layers'] = base['resident_layers']
+    report['device'] = base['device']
     report['evaluation_sha256'] = base['evaluation_sha256']
     report['gbench_runner_sha256'] = runner_sha
     report['environment'] = environment
@@ -590,7 +592,7 @@ def main():
         details = {'base_model_sha256': file_sha256(args.model),
                    'delta_manifest_sha256': file_sha256(args.delta / 'manifest.json') if args.delta else None,
                    'runtime_sha256': file_sha256(Path(__file__).with_name('runtime.py')),
-                   'evaluation_sha256': file_sha256(__file__), 'resident_layers': args.resident_layers}
+                   'evaluation_sha256': file_sha256(__file__), 'resident_layers': args.resident_layers, 'device': 'cuda'}
         identity = digest(details)
         # JSONL 전송에 모델 초기화와 추론의 출력이 섞이지 않도록 stderr로 보낸다.
         with contextlib.redirect_stdout(sys.stderr):
