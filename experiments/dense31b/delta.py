@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import uuid
+from contextlib import contextmanager
 
 import torch
 from safetensors.torch import load_file, save_file
@@ -14,6 +15,27 @@ from .quantization import validate_projection
 
 
 FORMAT = 'putare_dense_ternary_delta_v1'
+
+
+@contextmanager
+def _writer_lock(path):
+    with Path(path).open('a+b') as stream:
+        if os.name == 'nt':
+            import msvcrt
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            try:
+                yield
+            finally:
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                yield
+            finally:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
 
 def file_sha256(path):
@@ -110,10 +132,7 @@ class DeltaStore:
     def write_layer(self, layer, tensors):
         if type(layer) is not int or layer < 0 or not isinstance(tensors, dict) or not tensors:
             raise ValueError('invalid layer payload')
-        lock = self.directory / '.write.lock'
-        with lock.open('x', encoding='utf-8') as stream:
-            stream.write(str(os.getpid()))
-        try:
+        with _writer_lock(self.directory / '.write.lock'):
             current = json.loads((self.directory / 'manifest.json').read_text(encoding='utf-8'))
             if current != self.manifest:
                 raise ValueError('delta manifest changed concurrently')
@@ -154,5 +173,3 @@ class DeltaStore:
                 os.fsync(stream.fileno())
             os.replace(temp_manifest, self.directory / 'manifest.json')
             self.manifest = current
-        finally:
-            lock.unlink()

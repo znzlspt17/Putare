@@ -1,6 +1,8 @@
 import gc
 import hashlib
 import json
+import subprocess
+import sys
 
 import pytest
 import torch
@@ -76,9 +78,48 @@ class FakeTokenizer:
     pad_token_id = 0
 
     def apply_chat_template(self, messages, **kwargs):
-        assert kwargs == {'tokenize': True, 'add_generation_prompt': False, 'enable_thinking': True}
-        assert messages[1]['reasoning_content'] == 'reason'
-        return [1, len(messages[0]['content']), 3, 4]
+        assert kwargs['tokenize'] is False and kwargs['enable_thinking'] is True
+        return 'prompt' if kwargs['add_generation_prompt'] else 'promptanswer'
+
+    def __call__(self, text, *, add_special_tokens):
+        assert not add_special_tokens and '<|channel>thought\nreason\n<channel|>' in text
+        return {'input_ids': [1, 2, 3, 4]}
+
+
+def test_lock_recovers_after_process_exit_and_excludes_live_writer(tmp_path):
+    from experiments.dense31b.delta import _writer_lock
+    lock = tmp_path / '.write.lock'
+    with _writer_lock(lock):
+        with pytest.raises(OSError):
+            with _writer_lock(lock):
+                pass
+    code = "from pathlib import Path; from experiments.dense31b.delta import _writer_lock; import sys,os; c=_writer_lock(Path(sys.argv[1])); c.__enter__(); print('locked',flush=True); sys.stdin.readline(); os._exit(17)"
+    child = subprocess.Popen([sys.executable, '-c', code, str(lock)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert child.stdout.readline().strip() == 'locked'
+        with pytest.raises(OSError):
+            with _writer_lock(lock):
+                pass
+        child.stdin.write('exit\n')
+        child.stdin.flush()
+        child.wait(timeout=10)
+        with _writer_lock(lock):
+            pass
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            child.wait(timeout=10)
+
+
+def test_batch_encoding_is_accepted(tmp_path):
+    from transformers import BatchEncoding
+    class BatchTokenizer(FakeTokenizer):
+        def __call__(self, text, *, add_special_tokens):
+            return BatchEncoding(super().__call__(text, add_special_tokens=add_special_tokens))
+    rows = [dict(id=f'{domain}-{i}', domain=domain, messages=[{'role':'user','content':'q'}, {'role':'assistant','reasoning_content':'reason','content':'a'}]) for domain in ('math','code','ko','en') for i in range(16)]
+    path = tmp_path / 'calibration.jsonl'
+    path.write_text(''.join(json.dumps(row)+'\n' for row in rows), encoding='utf-8')
+    assert len(load_calibration(path, BatchTokenizer())['records']) == 64
 
 
 def test_calibration_hashes_token_batches_and_rejects_truncation(tmp_path):

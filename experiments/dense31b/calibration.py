@@ -91,7 +91,15 @@ def load_calibration(path, tokenizer, *, max_tokens=2048, batch_size=1):
                 or not isinstance(messages[1].get('reasoning_content'), str)
                 or not messages[1]['reasoning_content']):
             raise ValueError('calibration records require user, reasoning and assistant text')
-        tokens = tokenizer.apply_chat_template(messages, tokenize=True, add_generation_prompt=False, enable_thinking=True)
+        prompt = tokenizer.apply_chat_template(messages[:1], tokenize=False, add_generation_prompt=True, enable_thinking=True)
+        full = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=False, enable_thinking=True)
+        if not isinstance(prompt, str) or not isinstance(full, str) or not full.startswith(prompt):
+            raise ValueError('chat template does not preserve assistant generation prefix')
+        reason = messages[1]['reasoning_content']
+        if any(marker in reason for marker in ('<|channel>', '<channel|>', '<turn|>')):
+            raise ValueError('reasoning contains reserved chat markers')
+        rendered = prompt + '<|channel>thought\n' + reason + '\n<channel|>' + full[len(prompt):]
+        tokens = tokenizer(rendered, add_special_tokens=False)['input_ids']
         if not isinstance(tokens, list) or not tokens or any(type(token) is not int or token < 0 for token in tokens):
             raise ValueError('tokenizer returned invalid calibration tokens')
         if len(tokens) > max_tokens:
