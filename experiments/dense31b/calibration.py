@@ -65,6 +65,9 @@ def tokenized_sha256(sequences):
 
 
 def calibrate_mlp(runtime, batches, store, *, device='cpu', progress=None):
+    methods = ('prepare_layerwise', 'capture_layerwise', 'advance_layerwise')
+    if all(callable(getattr(runtime, name, None)) for name in methods):
+        return calibrate_mlp_layerwise(runtime, batches, store, device=device, progress=progress)
     settings = store.manifest['settings']
     required = {'group', 'tile_width', 'row_chunk', 'damp', 'seed', 'tokenized_sha256'}
     if (set(settings) != required or not isinstance(settings['tokenized_sha256'], str)

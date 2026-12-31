@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 import torch
 
-from experiments.dense31b.calibration import calibrate_mlp_layerwise, tokenized_sha256
+from experiments.dense31b.calibration import calibrate_mlp, calibrate_mlp_layerwise, tokenized_sha256
 from experiments.dense31b.delta import DeltaStore
 
 
@@ -32,3 +32,13 @@ def test_layerwise_order_and_resume(monkeypatch, tmp_path):
     calibrate_mlp_layerwise(Runtime(),batches,store,device='cpu')
     assert not any(isinstance(x,tuple) and x[0]=='capture' for x in events)
     assert [('advance',0),('advance',1)] == [x for x in events if isinstance(x,tuple) and x[0]=='advance']
+
+
+def test_public_entry_uses_layerwise_when_available(monkeypatch):
+    import experiments.dense31b.calibration as module
+    runtime = SimpleNamespace(prepare_layerwise=lambda *a: None, capture_layerwise=lambda *a: None,
+                              advance_layerwise=lambda *a: None)
+    calls = []
+    monkeypatch.setattr(module, 'calibrate_mlp_layerwise', lambda *a, **k: calls.append((a,k)))
+    calibrate_mlp(runtime, ['batch'], 'store', device='cpu')
+    assert calls == [((runtime, ['batch'], 'store'), {'device': 'cpu', 'progress': None})]
