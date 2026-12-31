@@ -10,6 +10,51 @@ import torch
 from .quantization import quantize_projection
 
 
+def calibrate_mlp_layerwise(runtime, batches, store, *, device='cpu', progress=None):
+    settings = store.manifest['settings']
+    required = {'group', 'tile_width', 'row_chunk', 'damp', 'seed', 'tokenized_sha256'}
+    if set(settings) != required:
+        raise ValueError('invalid pinned quantization settings')
+    if not batches or any(batch['input_ids'].shape[0] != 1 or not bool(batch['attention_mask'].all()) for batch in batches):
+        raise ValueError('calibration requires unpadded single-record batches')
+    if tokenized_sha256(batch['input_ids'][0].tolist() for batch in batches) != settings['tokenized_sha256']:
+        raise ValueError('calibration token hash differs from manifest')
+    count = runtime.model.config.num_hidden_layers
+    completed = store.completed_layers
+    if completed != list(range(len(completed))) or len(completed) > count:
+        raise ValueError('invalid completed layer inventory')
+    state = runtime.prepare_layerwise(batches)
+    names = ('gate_proj', 'up_proj', 'down_proj')
+    for layer in range(count):
+        prefix = f'model.language_model.layers.{layer}.mlp.'
+        if layer in completed:
+            values = store.load_layer(layer)
+            if set(values) != {prefix + name + '.weight' for name in names}:
+                raise ValueError('incomplete MLP delta layer')
+            for name in names:
+                codes, scales, signs, group = values[prefix + name + '.weight']
+                runtime.replace_projection(layer, name, codes, scales, signs, group=group)
+        else:
+            captured = runtime.capture_layerwise(state, layer, names[:2])
+            values = {}
+            for index, name in enumerate(names):
+                if name == 'down_proj':
+                    captured = runtime.capture_layerwise(state, layer, (name,))
+                if name not in captured or not captured[name]:
+                    raise ValueError('missing calibration activations')
+                key = prefix + name + '.weight'
+                samples = captured[name]
+                codes, scales, signs = quantize_projection(runtime.read_tensor(key), lambda: iter(samples),
+                    group=settings['group'], tile_width=settings['tile_width'], row_chunk=settings['row_chunk'],
+                    damp=settings['damp'], seed=settings['seed'] + layer * 3 + index, device=device)
+                values[key] = (codes, scales, signs, settings['group'])
+                runtime.replace_projection(layer, name, codes, scales, signs, group=settings['group'])
+                if progress is not None:
+                    progress({'layer': layer, 'projection': name, 'layers': count})
+            store.write_layer(layer, values)
+        runtime.advance_layerwise(state, layer)
+
+
 def tokenized_sha256(sequences):
     digest = hashlib.sha256()
     for sequence in sequences:
