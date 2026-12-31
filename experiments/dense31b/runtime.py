@@ -48,7 +48,38 @@ def _unstage_layer(module, args, output):
     module._dense_cpu_tensors = []
 
 
-def _enable_cpu_stream(model, tensors):
+def _stage_calibration_layer(module, index, tensors):
+    previous = []
+    prefix = f'{PREFIX}layers.{index}.'
+    try:
+        for child_name, child in module.named_modules():
+            for registry in ('_parameters', '_buffers'):
+                for name, value in list(getattr(child, registry).items()):
+                    if value is None or value.device.type == 'cuda':
+                        continue
+                    key = prefix + (child_name + '.' if child_name else '') + name
+                    info = tensors.get(key)
+                    if info is None:
+                        device_value = value.to('cuda')
+                    else:
+                        raw = bytearray(info['size'])
+                        with Path(info['path']).open('rb') as stream:
+                            stream.seek(info['start'])
+                            if stream.readinto(raw) != len(raw):
+                                raise ValueError('truncated streamed tensor')
+                        device_value = torch.frombuffer(raw, dtype=DTYPES[info['dtype']]).reshape(info['shape']).to('cuda')
+                    previous.append((child, registry, name, value))
+                    if registry == '_parameters':
+                        device_value = torch.nn.Parameter(device_value, requires_grad=False)
+                    getattr(child, registry)[name] = device_value
+        module._dense_cpu_tensors = previous
+    except BaseException:
+        for child, registry, name, value in previous:
+            getattr(child, registry)[name] = value
+        raise
+
+
+def _enable_cpu_stream(model, tensors, device='cpu'):
     hooks = []
     for index, layer in enumerate(model.model.layers):
         entries = []
@@ -75,6 +106,8 @@ def _enable_cpu_stream(model, tensors):
                         if stream.readinto(raw) != len(raw):
                             raise ValueError('truncated streamed tensor')
                     value = torch.frombuffer(raw, dtype=DTYPES[info['dtype']]).reshape(info['shape'])
+                    if device != 'cpu':
+                        value = value.to(device)
                     if registry == '_parameters':
                         value = torch.nn.Parameter(value, requires_grad=False)
                     getattr(child, registry)[name] = value
@@ -103,8 +136,8 @@ class DenseModel:
         if self.device.type == 'cuda' and (not torch.cuda.is_available() or not torch.version.hip):
             raise ValueError('a ROCm GPU is required')
         self.details = inspect(self.path, verify=verify)
-        if stream_cpu and (self.device.type != 'cpu' or delta is not None or self.details['quantized']):
-            raise ValueError('CPU streaming requires an unmodified BF16 baseline')
+        if stream_cpu and (resident_layers or delta is not None or self.details['quantized']):
+            raise ValueError('host streaming requires an unmodified baseline and zero resident layers')
         self._file = self.path.open('rb')
         self._map = mmap.mmap(self._file.fileno(), 0, access=mmap.ACCESS_READ)
         self._assets_dir = None
@@ -175,20 +208,20 @@ class DenseModel:
             raise ValueError(f'uninitialized model buffers: {meta_buffers}')
         self.model.eval()
         self._hooks = []
-        if stream_cpu:
-            self._hooks.extend(_enable_cpu_stream(self.model, self.details['tensors']))
         if self.device.type == 'cuda':
             # 최상위 입력·출력 텐서는 상주시키고 decoder 하나씩만 전송한다.
             for name, module in self.model.model.named_children():
                 if name != 'layers':
                     module.to(self.device)
             self.model.lm_head.weight = self.model.model.embed_tokens.weight
-            for index, layer in enumerate(self.model.model.layers):
+            for index, layer in enumerate(self.model.model.layers if not stream_cpu else []):
                 if index < resident_layers:
                     _stage_layer(layer, ())
                     continue
                 self._hooks.append(layer.register_forward_pre_hook(_stage_layer))
                 self._hooks.append(layer.register_forward_hook(_unstage_layer, always_call=True))
+        if stream_cpu:
+            self._hooks.extend(_enable_cpu_stream(self.model, self.details['tensors'], str(self.device)))
         if delta is not None:
             self.apply_delta(delta)
 
@@ -199,7 +232,13 @@ class DenseModel:
                                 offset=info['start']).reshape(info['shape'])
 
     def read_tensor(self, name):
-        return self._mapped_tensor(name).clone()
+        info = self.details['tensors'][name]
+        raw = bytearray(info['size'])
+        with Path(info['path']).open('rb') as stream:
+            stream.seek(info['start'])
+            if stream.readinto(raw) != len(raw):
+                raise ValueError('truncated tensor')
+        return torch.frombuffer(raw, dtype=DTYPES[info['dtype']]).reshape(info['shape'])
 
     def close(self):
         if self._map is None:
@@ -311,7 +350,7 @@ class DenseModel:
         outputs = []
         try:
             if staged:
-                _stage_layer(layer, ())
+                _stage_calibration_layer(layer, layer_index, self.details['tensors'])
             with torch.inference_mode():
                 for row in state['rows']:
                     hidden, mask = row['hidden'].to(self.device), row['mask'].to(self.device)
@@ -413,7 +452,7 @@ def _source_model(source, device, resident_layers, stream_cpu=False):
             if name != 'layers':
                 module.to(device)
         model.lm_head.weight = model.model.embed_tokens.weight
-        for index, layer in enumerate(model.model.layers):
+        for index, layer in enumerate(model.model.layers if not stream_cpu else []):
             if index < resident_layers:
                 _stage_layer(layer, ())
                 continue
@@ -421,7 +460,7 @@ def _source_model(source, device, resident_layers, stream_cpu=False):
             layer.register_forward_hook(_unstage_layer, always_call=True)
     if stream_cpu:
         tensors = {item['name']: item for shard in sorted(source.glob('*.safetensors')) for item in _source_tensors(shard)}
-        _enable_cpu_stream(model, tensors)
+        _enable_cpu_stream(model, tensors, str(device))
     return model.eval()
 
 
@@ -464,8 +503,8 @@ def _smoke_trace(model, input_ids, device, decode_steps):
 
 def smoke(source, base, token_ids, *, device='cuda', decode_steps=8, resident_layers=0, stream_cpu=False):
     device = torch.device(device)
-    if stream_cpu and device.type != 'cpu':
-        raise ValueError('CPU streaming requires cpu device')
+    if stream_cpu and resident_layers:
+        raise ValueError('host streaming requires zero resident layers')
     if not token_ids or any(type(token) is not int or token < 0 for token in token_ids) or decode_steps < 1:
         raise ValueError('invalid smoke tokens or decode count')
     if device.type == 'cuda' and (not torch.cuda.is_available() or not torch.version.hip):

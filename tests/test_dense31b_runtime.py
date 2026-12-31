@@ -97,6 +97,53 @@ def test_layerwise_matches_normal_capture(tiny_source, tmp_path):
     loaded.close()
 
 
+def test_calibration_staging_reads_file_and_restores(tiny_source, tmp_path, monkeypatch):
+    from experiments.dense31b.gguf import convert
+    from experiments.dense31b.runtime import DenseModel, _stage_calibration_layer, _unstage_layer
+    source, _ = tiny_source
+    path = tmp_path / 'base.gguf'
+    convert(source, path)
+    model = DenseModel(path, device='cpu', load_tokenizer=False)
+    layer = model.model.model.layers[0]
+    previous = layer.mlp.gate_proj.weight
+    orig_to = torch.Tensor.to
+    monkeypatch.setattr(torch.Tensor, 'to', lambda self, *args, **kw: self if args and args[0] == 'cuda' else orig_to(self, *args, **kw))
+    _stage_calibration_layer(layer, 0, model.details['tensors'])
+    assert layer.mlp.gate_proj.weight is not previous
+    torch.testing.assert_close(layer.mlp.gate_proj.weight, previous, rtol=0, atol=0)
+    _unstage_layer(layer, (), None)
+    assert layer.mlp.gate_proj.weight is previous
+    del previous, layer
+    model.close()
+
+
+def test_layerwise_quantization_matches_full_replay(tiny_source, tmp_path):
+    from experiments.dense31b.gguf import convert
+    from experiments.dense31b.runtime import DenseModel
+    from experiments.dense31b.delta import DeltaStore
+    from experiments.dense31b.calibration import calibrate_mlp, calibrate_mlp_layerwise, tokenized_sha256
+    source, _ = tiny_source
+    base = tmp_path / 'base.gguf'
+    convert(source, base)
+    batches = [{'input_ids': torch.tensor([[3, 4, 5]]), 'attention_mask': torch.ones(1, 3, dtype=torch.long)}]
+    settings = {'group': 64, 'tile_width': 64, 'row_chunk': 64, 'damp': 0.01, 'seed': 42,
+                'tokenized_sha256': tokenized_sha256([[3, 4, 5]])}
+    old = DeltaStore.create(tmp_path / 'old', base, 'a' * 64, settings)
+    new = DeltaStore.create(tmp_path / 'new', base, 'a' * 64, settings)
+    model = DenseModel(base, device='cpu', load_tokenizer=False)
+    calibrate_mlp(model, batches, old, device='cpu')
+    model.close()
+    model = DenseModel(base, device='cpu', load_tokenizer=False)
+    calibrate_mlp_layerwise(model, batches, new, device='cpu')
+    model.close()
+    for layer in range(2):
+        left, right = old.load_layer(layer), new.load_layer(layer)
+        assert set(left) == set(right)
+        for name in left:
+            for x, y in zip(left[name][:3], right[name][:3], strict=True):
+                torch.testing.assert_close(x, y, rtol=0, atol=0)
+
+
 def test_rejects_corrupt_tensor_and_existing_destination(tiny_source, tmp_path):
     from experiments.dense31b.gguf import convert, inspect
 
