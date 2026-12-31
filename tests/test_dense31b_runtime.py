@@ -80,6 +80,23 @@ def test_capture_omits_padded_tokens(tiny_source, tmp_path):
     loaded.close()
 
 
+def test_layerwise_matches_normal_capture(tiny_source, tmp_path):
+    from experiments.dense31b.gguf import convert
+    from experiments.dense31b.runtime import DenseModel
+    source, _ = tiny_source
+    path = tmp_path / 'base.gguf'
+    convert(source, path)
+    loaded = DenseModel(path, device='cpu', load_tokenizer=False)
+    batches = [{'input_ids': torch.tensor([[3, 4, 5]]), 'attention_mask': torch.ones(1, 3, dtype=torch.long)}]
+    expected = loaded.capture_inputs(1, ['gate_proj', 'down_proj'], batches)
+    state = loaded.prepare_layerwise(batches, tmp_path / 'spool')
+    loaded.advance_layerwise(state, 0)
+    result = loaded.capture_layerwise(state, 1, ['gate_proj', 'down_proj'])
+    for name in expected:
+        torch.testing.assert_close(result[name][0], expected[name][0], rtol=0, atol=0)
+    loaded.close()
+
+
 def test_rejects_corrupt_tensor_and_existing_destination(tiny_source, tmp_path):
     from experiments.dense31b.gguf import convert, inspect
 

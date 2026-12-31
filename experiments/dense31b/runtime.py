@@ -279,6 +279,70 @@ class DenseModel:
             raise ValueError('projection received no calibration inputs')
         return captured
 
+    def prepare_layerwise(self, batches, spool_dir=None):
+        config = self.model.config
+        if config.hidden_size_per_layer_input or config.num_kv_shared_layers:
+            raise ValueError('layerwise calibration requires no PLE or cross-layer shared KV')
+        rows = []
+        with torch.inference_mode():
+            for batch in batches:
+                ids = batch['input_ids'].to(self.device)
+                mask = batch['attention_mask'].to(self.device)
+                if ids.shape != mask.shape or not bool(mask.all()):
+                    raise ValueError('layerwise calibration requires unpadded batches')
+                hidden = self.model.model.embed_tokens(ids).cpu()
+                rows.append({'hidden': hidden, 'mask': mask.cpu()})
+        return {'layer': 0, 'rows': rows}
+
+    def _layerwise(self, state, layer_index, projections, advance):
+        from transformers.models.gemma4.modeling_gemma4 import create_causal_mask, create_sliding_window_causal_mask
+        if state['layer'] != layer_index:
+            raise ValueError('layerwise state position differs')
+        if not set(projections) <= {'gate_proj', 'up_proj', 'down_proj'}:
+            raise ValueError('invalid projection')
+        layer = self.model.model.layers[layer_index]
+        captured = {name: [] for name in projections}
+        hooks = []
+        for name in projections:
+            def capture(module, args, target=name):
+                captured[target].append(args[0].detach().reshape(-1, args[0].shape[-1]).cpu().clone())
+            hooks.append(getattr(layer.mlp, name).register_forward_pre_hook(capture))
+        staged = self.device.type == 'cuda' and layer_index >= self.resident_layers
+        outputs = []
+        try:
+            if staged:
+                _stage_layer(layer, ())
+            with torch.inference_mode():
+                for row in state['rows']:
+                    hidden, mask = row['hidden'].to(self.device), row['mask'].to(self.device)
+                    positions = torch.arange(hidden.shape[1], device=self.device).unsqueeze(0)
+                    args = dict(config=self.model.config, inputs_embeds=hidden, attention_mask=mask,
+                                past_key_values=None, position_ids=positions)
+                    kind = self.model.config.layer_types[layer_index]
+                    causal = (create_causal_mask if kind == 'full_attention' else create_sliding_window_causal_mask)(**args)
+                    positional = self.model.model.rotary_emb(hidden, positions, kind)
+                    output = layer.forward(hidden, None, shared_kv_states={}, position_embeddings=positional,
+                                           attention_mask=causal, position_ids=positions, past_key_values=None)
+                    if advance:
+                        outputs.append(output.cpu())
+            if advance:
+                for row, output in zip(state['rows'], outputs, strict=True):
+                    row['hidden'] = output
+                state['layer'] += 1
+        finally:
+            if staged:
+                _unstage_layer(layer, (), None)
+            for hook in hooks:
+                hook.remove()
+        return captured
+
+    def capture_layerwise(self, state, layer, projections):
+        return self._layerwise(state, layer, projections, False)
+
+    def advance_layerwise(self, state, layer):
+        self._layerwise(state, layer, (), True)
+        return state
+
     def generate(self, input_ids, attention_mask=None, *, max_new_tokens, temperature=1.0, top_p=0.95,
                  top_k=64, seed=42):
         if input_ids.ndim != 2 or input_ids.shape[0] != 1 or max_new_tokens <= 0:
